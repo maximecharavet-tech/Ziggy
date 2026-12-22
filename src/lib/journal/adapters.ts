@@ -139,6 +139,7 @@ export const GAME_NAMES: Record<string, { name: L; emoji: string }> = {
   luge_3d: { name: { fr: 'La Luge des nombres', en: 'The Number Sled' }, emoji: '🛷' },
   noel_3d: { name: { fr: 'Le Noël de Ziggy', en: 'Ziggy’s Christmas' }, emoji: '🎄' },
   pizza: { name: { fr: 'La Pizzeria de Ziggy', en: 'Ziggy’s Pizzeria' }, emoji: '🍕' },
+  zouip: { name: { fr: 'Ziggy Zouip !', en: 'Ziggy Zouip!' }, emoji: '🛸' },
   planetes: { name: { fr: 'Le Facteur des Planètes', en: 'The Planet Postman' }, emoji: '🪐' },
   nid: { name: { fr: 'Le jardin de Ziggy', en: 'Ziggy’s Garden' }, emoji: '🐣' },
   'lutin-chaos': { name: { fr: 'Le Chaos des lutins', en: 'Elf Chaos' }, emoji: '🧝' },

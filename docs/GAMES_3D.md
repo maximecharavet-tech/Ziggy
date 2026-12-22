@@ -16,3 +16,5 @@ résultats comptés dans la World Memory (XP, badges, Moments magiques), aucun r
 Code : `src/games3d/kit` (rendu, modèles, neige, commandes, musique), `src/games3d/noel`,
 `src/games3d/luge` (logique pure testée + scène), `src/components/games3d` (interfaces).
 three.js est chargé à la demande au lancement d'une partie.
+
+**Ziggy Zouip !** (`/monde/3d/zouip`) : la soucoupe qui soulève tout et grandit, 5 mondes, seul ou à deux. Règles, code et budget : `docs/GAME_DESIGN_ZOUIP.md`.

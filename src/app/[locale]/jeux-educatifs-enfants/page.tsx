@@ -9,6 +9,7 @@ import { tr } from '@/lib/i18n-text';
 
 const PATH = '/jeux-educatifs-enfants' as const;
 const GAMES_3D = [
+  { href: '/monde/3d/zouip', label: 'Ziggy Zouip !' },
   { href: '/monde/3d/kart', label: 'Ziggy Kart des lettres' },
   { href: '/monde/3d/luge', label: 'La Luge des nombres' },
   { href: '/monde/3d/grand-huit', label: 'Le Grand Huit des Nombres' },

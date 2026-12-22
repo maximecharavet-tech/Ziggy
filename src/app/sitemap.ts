@@ -17,6 +17,7 @@ const MAIN = ['', '/monde', '/monde/arcade', '/creer', '/creer/creatures', '/per
 const PLAY = [
   '/monde/3d/noel',
   '/monde/3d/luge',
+  '/monde/3d/zouip',
   '/monde/3d/kart',
   '/monde/3d/planetes',
   '/monde/3d/grand-huit',

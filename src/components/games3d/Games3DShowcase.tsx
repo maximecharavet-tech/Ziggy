@@ -17,6 +17,19 @@ export const GAMES_3D: {
   skill: L;
 }[] = [
   {
+    href: '/monde/3d/zouip',
+    emoji: '🛸',
+    cover: '/covers/zouip.webp',
+    title: { fr: 'Ziggy Zouip !', en: 'Ziggy Zouip!' },
+    teaser: {
+      fr: 'Pilote la soucoupe, soulève tout et grandis : les fraises, les vaches, puis les maisons !',
+      en: 'Fly the saucer, lift everything and grow: strawberries, cows, then houses!',
+    },
+    from: '#2f7fe0',
+    to: '#5cbf45',
+    skill: { fr: 'Compter · additions · tables · vocabulaire', en: 'Counting · sums · times tables · vocabulary' },
+  },
+  {
     href: '/monde/3d/noel',
     emoji: '🎄',
     cover: '/covers/noel.webp',

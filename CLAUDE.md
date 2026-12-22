@@ -65,3 +65,4 @@ device, ChildShield on every reply, minute cap, nothing stored (`docs/PERE_NOEL.
 - Playwright's `scrollIntoViewIfNeeded` times out on the always-moving mascot: use `el.scrollIntoView()` instead.
 - Read-aloud plays baked clips from `public/voice/` (hyper-engine `hv-tts`); a new or changed fixed text silently falls back to the server voice until you rerun `node scripts/voice-bake.mjs collect` then `render` (and bump `public/sw.js` `VERSION`).
 - Pages are prerendered and served for weeks: never read today's date while rendering (the Advent doors froze on the build day, and a mismatched `disabled` is not repaired by hydration). Use `useNow` / `useSantaMoment` (`src/lib/santa/use-moment.ts`), and test seasonal screens at several dates with Playwright's `page.clock`.
+- three.js: `renderOrder` on a `THREE.Group` sorts the whole group before every other object (it becomes `groupOrder`): set it on the meshes, or a ground decor drawn "last" ends up under the ground.
