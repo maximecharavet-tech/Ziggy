@@ -164,8 +164,8 @@ export function makeSky(world: ZouipWorld, shared: Shared): THREE.Mesh {
   return m;
 }
 
-/** Puffy 3D clouds around and under the island (one draw call). */
-export function makeClouds(world: ZouipWorld, radius: number, count: number, r: () => number, shared: Shared): THREE.Group {
+/** One puffy cloud. */
+export function cloudGeometry(): THREE.BufferGeometry {
   const blobs = [[0, 0, 0, 1], [0.95, -0.08, 0.1, 0.72], [-0.95, -0.1, 0.05, 0.76], [0.45, 0.42, 0, 0.7], [-0.4, 0.36, -0.1, 0.66], [1.6, -0.24, 0, 0.45], [-1.6, -0.25, 0.1, 0.48], [0.2, -0.05, 0.6, 0.6]].map(([x, y, z, s]) =>
     new THREE.SphereGeometry(s, 14, 10).scale(1, 0.82, 1).translate(x, y, z)
   );
@@ -173,9 +173,12 @@ export function makeClouds(world: ZouipWorld, radius: number, count: number, r: 
   blobs.forEach((g) => g.dispose());
   geo.deleteAttribute('uv');
   geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));
-  const night = world.id === 'espace';
-  const mat = toyMaterial({ shared: { ...shared, uCloud: { value: 0 } }, shiny: false, extra: { color: night ? '#7a55d8' : '#ffffff', emissive: night ? '#3b1f86' : world.sky[1], emissiveIntensity: night ? 0.5 : 0.32, fog: false } });
-  const mesh = new THREE.InstancedMesh(geo, mat, count);
+  return geo;
+}
+
+/** Sets the clouds around and under the island. */
+export function placeClouds(mesh: THREE.InstancedMesh, radius: number, r: () => number): THREE.Group {
+  const count = mesh.count;
   const o = new THREE.Object3D();
   for (let i = 0; i < count; i++) {
     const a = (i / count) * Math.PI * 2 + r() * 0.3;
@@ -193,6 +196,13 @@ export function makeClouds(world: ZouipWorld, radius: number, count: number, r: 
   return g;
 }
 
+/** Puffy 3D clouds (one draw call). */
+export function makeClouds(world: ZouipWorld, radius: number, count: number, r: () => number, shared: Shared): THREE.Group {
+  const night = world.id === 'espace';
+  const mat = toyMaterial({ shared: { ...shared, uCloud: { value: 0 } }, shiny: false, extra: { color: night ? '#7a55d8' : '#ffffff', emissive: night ? '#3b1f86' : world.sky[1], emissiveIntensity: night ? 0.5 : 0.32, fog: false } });
+  return placeClouds(new THREE.InstancedMesh(cloudGeometry(), mat, count), radius, r);
+}
+
 export interface Pond {
   x: number;
   z: number;
@@ -200,20 +210,26 @@ export interface Pond {
   rz: number;
 }
 
-/** Living water: slow waves of light, glints, and foam breathing along the shore. */
-/** `shore`: width of the foam compared with the size of the water (small for a whole sea). */
-export function makeWater(ponds: Pond[], shared: Shared, colors: { deep: string; light: string }, opts: { y: number; foam?: boolean; scale?: number; shore?: number }): THREE.Mesh {
+/** The surfaces of water, with `aEdge` 0 in the middle … 1 on the shore. */
+export function waterGeometry(ponds: Pond[], y: number): THREE.BufferGeometry {
   const geos = ponds.map((p) => {
     const g = new THREE.CircleGeometry(1, 56).rotateX(-Math.PI / 2);
-    // distance from the centre, before stretching: where the shore is
     const pos = g.getAttribute('position');
     const e = new Float32Array(pos.count);
     for (let i = 0; i < pos.count; i++) e[i] = Math.hypot(pos.getX(i), pos.getZ(i));
     g.setAttribute('aEdge', new THREE.BufferAttribute(e, 1));
-    return g.scale(p.rx, 1, p.rz).translate(p.x, opts.y, p.z);
+    return g.scale(p.rx, 1, p.rz).translate(p.x, y, p.z);
   });
+  const out = mergeGeometries(geos)!;
+  geos.forEach((g) => g.dispose());
+  return out;
+}
+
+/** Living water: slow waves of light, glints, and foam breathing along the shore. */
+/** `shore`: width of the foam compared with the size of the water (small for a whole sea). */
+export function makeWater(ponds: Pond[], shared: Shared, colors: { deep: string; light: string }, opts: { y: number; foam?: boolean; scale?: number; shore?: number }): THREE.Mesh {
   const m = new THREE.Mesh(
-    mergeGeometries(geos)!,
+    waterGeometry(ponds, opts.y),
     new THREE.ShaderMaterial({
       depthWrite: false,
       fog: true,
@@ -246,7 +262,6 @@ export function makeWater(ponds: Pond[], shared: Shared, colors: { deep: string;
         }`,
     })
   );
-  geos.forEach((g) => g.dispose());
   return m;
 }
 

@@ -33,14 +33,20 @@ An album of every object met (5 worlds) and saucer paints that come with it: no 
 Device-only save (`SaveStore`, `ziggy:game:zouip:v1`).
 
 ## Code
-`src/games3d/zouip/`: `catalog.ts` (objects, worlds), `logic.ts` (pure simulation, tested with a robot player),
-`questions.ts`, `models.ts` (code-built, one merged mesh per type, drawn with `InstancedMesh`), `audio.ts`, `ZouipGame.ts` (scene).
-`src/components/games3d/ZouipPlayer.tsx` (interface). Budget on the low-power path: ≤ 120 draw calls;
-80–130 k triangles in flight, about 210 k for the last seconds (measured). Far things use `farGeometry`.
+- **Engine, in Rust** (`rust/zouip-core/`, `npm run zouip:wasm` → `src/games3d/zouip/wasm/`, 25 kB gzip): rules, crowd physics
+  (springs, neighbours that bump, little walks), culling, level of detail and instance matrices. The page reads the wasm memory
+  directly, so nothing is allocated at each image: about 0.05 ms per image for 425 things (Node, this sandbox).
+- `engine.ts`: bridge to the engine; `catalog.ts` (things, worlds, paints), `questions.ts` (words), `models.ts`, `audio.ts`.
+- **Graphics**: `look.ts` is the contract; `look-gpu.ts` = WebGPU (TSL): sparks simulated on the chip, a meadow of 46 000 blades
+  (16 000 on phones) that lie down under the saucer; `look-gl.ts` + `fx.ts` = WebGL 2 for every other device, chosen by itself.
+  `?gpu=1` / `?gpu=0` force one or the other. If the chip gives up, the game goes back to the worlds with WebGL.
+- `ZouipGame.ts` (scene, cameras, controls), `src/components/games3d/ZouipPlayer.tsx` (interface).
+- A slow device loses sharpness first, then half the sparks and grass, then the shadows.
 
-## Pacing (robot children, `logic.test.ts`)
-A flight lasts 2 to 3.5 minutes; a child who steers at random still finishes, in 6 to 8 minutes: the light reaches further
-when nothing was lifted for a moment, and a small saucer stays where the small things are (`ROAM`).
+## Pacing (robot children, `rust/zouip-core/tests/flight.rs`)
+A flight lasts 2 to 4 minutes; a child who steers at random still finishes: the light reaches further when nothing was lifted
+for a moment, and a small saucer stays where the small things are (`ROAM`).
 
 ## Not done yet
-The sentences use the server voice until `scripts/voice-bake.mjs` is run for them. Never tried by real children yet.
+The sentences use the server voice until `scripts/voice-bake.mjs` is run for them. Never tried by real children, nor on a real
+phone or graphics card (only software rendering here).

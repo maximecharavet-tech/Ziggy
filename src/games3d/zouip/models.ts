@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { glowMat, glowTex } from '../kit/look';
+import { glowMat } from '../kit/look';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { Kit as BaseKit, makeProp, mergeModel } from '../kart/props';
@@ -555,12 +555,12 @@ export interface SaucerModel {
   seat: THREE.Group;
   lights: THREE.Mesh[];
   rim: THREE.Object3D;
-  /** Soft light around the lamps (its size follows the saucer). */
-  halo: THREE.Points;
+  /** Lamps of the rim: places and colours, for the soft light around them. */
+  lamps: { at: number[]; colors: number[] };
 }
 
 /** Ziggy's saucer, 2 units wide: a curved varnished hull, a cockpit with its dashboard, chasing lamps. */
-export function makeSaucer(paint: Paint, glow = 1): SaucerModel {
+export function makeSaucer(paint: Paint, light: (color: string, power: number) => THREE.Material = glowMat): SaucerModel {
   const k = new Kit();
   const body = new THREE.Group();
   const lathe = (pts: [number, number][], color: string) => k.add(new THREE.LatheGeometry(new THREE.SplineCurve(pts.map(([x, y]) => new THREE.Vector2(x, y))).getPoints(18), 56), color);
@@ -604,17 +604,17 @@ export function makeSaucer(paint: Paint, glow = 1): SaucerModel {
   const rim = new THREE.Group();
   const lamp = new THREE.SphereGeometry(0.078, 14, 10);
   ring(10, (a, i) => {
-    const m = new THREE.Mesh(lamp, glowMat(paint.lights[i % paint.lights.length], 1.4 * glow));
+    const m = new THREE.Mesh(lamp, light(paint.lights[i % paint.lights.length], 1.4));
     m.position.set(Math.cos(a) * 1.02, 0.09, Math.sin(a) * 1.02);
     lights.push(m);
     rim.add(m);
   });
   for (const s of [-1, 1]) {
-    const m = new THREE.Mesh(lamp, glowMat(paint.lights[0], 1.4 * glow));
+    const m = new THREE.Mesh(lamp, light(paint.lights[0], 1.4));
     m.position.set(s * 0.85, 0.9, -0.58);
     body.add(m);
   }
-  const hatch = new THREE.Mesh(new THREE.CircleGeometry(0.28, 28).rotateX(Math.PI / 2), glowMat(paint.beam, 1.4 * glow));
+  const hatch = new THREE.Mesh(new THREE.CircleGeometry(0.28, 28).rotateX(Math.PI / 2), light(paint.beam, 1.4));
   hatch.position.y = -0.345;
   body.add(rim, hatch);
   const at: number[] = [];
@@ -626,18 +626,12 @@ export function makeSaucer(paint: Paint, glow = 1): SaucerModel {
     tint.push(c.r, c.g, c.b);
   };
   ring(10, (a, i) => spot(Math.cos(a) * 1.04, 0.09, Math.sin(a) * 1.04, paint.lights[i % paint.lights.length]));
-  const hg = new THREE.BufferGeometry();
-  hg.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
-  hg.setAttribute('color', new THREE.Float32BufferAttribute(tint, 3));
-  const halo = new THREE.Points(hg, new THREE.PointsMaterial({ map: glowTex(), vertexColors: true, size: 0.6, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-  halo.renderOrder = 6;
-  rim.add(halo);
   const seat = new THREE.Group();
   seat.position.set(0, 0.3, -0.02);
   body.add(seat);
   const root = new THREE.Group();
   root.add(body);
-  return { root, body, seat, lights, rim, halo };
+  return { root, body, seat, lights, rim, lamps: { at, colors: tint } };
 }
 
 /** The floating island: a soft lip, layers of earth, and a rocky point underneath (vertex colours). */
@@ -682,16 +676,29 @@ export function makeIsland(world: ZouipWorld, radius: number, r: () => number): 
   return g;
 }
 
+/** A place without grass (path, pond, bed), or a lawn in town. */
+export interface BareSpot {
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  rot?: number;
+  square?: boolean;
+}
+
 /** Flat colours on the ground (paths, ponds, streets…), one merged mesh. */
-export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => number): { group: THREE.Group; ponds: Pond[] } {
+export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => number): { group: THREE.Group; ponds: Pond[]; bare: BareSpot[]; lawns: BareSpot[] } {
   const k = new Kit();
   let y = 0.004;
   const ponds: Pond[] = [];
+  const bare: BareSpot[] = [];
+  const lawns: BareSpot[] = [];
   /** Water with its bank; the water itself is a living material (`makeWater`). */
   const pond = (x: number, z: number, rad: number, bank: string) => {
     y += 0.0007;
     k.add(new THREE.CircleGeometry(rad * 1.16, 40).rotateX(-Math.PI / 2), bank, [x, y, z], [1, 1, 0.78]);
     ponds.push({ x, z, rx: rad, rz: rad * 0.78 });
+    bare.push({ x, z, rx: rad * 1.14, rz: rad * 0.9 });
   };
   const patch = (x: number, z: number, rad: number, color: string, sz = 0.6 + r() * 0.4) => {
     y += 0.0007;
@@ -720,7 +727,9 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
     // A winding path, ponds, and ploughed beds.
     for (let i = 0; i < 90; i++) {
       const t = i / 90;
-      patch(-70 + t * 140, Math.sin(t * 9) * 13 + 5, 2.3 + r() * 0.5, i % 2 ? '#f0d9a0' : '#ead091', 0.9);
+      const [x, z, w] = [-70 + t * 140, Math.sin(t * 9) * 13 + 5, 2.3 + r() * 0.5];
+      patch(x, z, w, i % 2 ? '#f0d9a0' : '#ead091', 0.9);
+      bare.push({ x, z, rx: w * 0.9, rz: w * 0.85 });
     }
     for (let i = 0; i < 4; i++) {
       const [x, z] = spot(18, 58);
@@ -729,13 +738,14 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
     for (let i = 0; i < 6; i++) {
       const [x, z] = spot(12, 60);
       const rot = r() * 3;
+      bare.push({ x, z, rx: 3.6, rz: 4.6, rot, square: true });
       for (let j = -2; j <= 2; j++) strip(x + Math.cos(rot) * j * 1.5, z - Math.sin(rot) * j * 1.5, 0.9, 9, j % 2 ? '#a9764a' : '#96653c', rot);
     }
   } else if (world.id === 'ville') {
     for (let i = 0; i < 7; i++) {
       const [x, z] = spot(20, 60);
-      patch(x, z, 9, '#8edb74', 0.8);
-      patch(x + 2, z, 4, '#a3e68b', 0.8);
+      patch(x, z, 9, '#8edb74', 0.95);
+      lawns.push({ x, z, rx: 8.6, rz: 8.2 });
     }
     // Two avenues, a ring road, dashes and crossings.
     k.add(new THREE.RingGeometry(38, 45, 72).rotateX(-Math.PI / 2), '#7d8a99', [0, 0.115, 0]);
@@ -781,7 +791,7 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
       patch(x, z + q * 0.12, q * 0.72, '#2f2368', 0.9);
     }
   }
-  return { group: mergeModel(k.g), ponds };
+  return { group: mergeModel(k.g), ponds, bare, lawns };
 }
 
 /** Tiny untouchable things that make the ground feel alive: grass, pebbles, ripples… One geometry, drawn many times. */

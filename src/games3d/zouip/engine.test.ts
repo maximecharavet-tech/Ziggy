@@ -1,0 +1,150 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { ALBUM_TOTAL, PAINTS, WORLDS, paintsFor, worldById } from './catalog';
+import { BEAM, MAX_LEVEL, ZouipSim, loadZouipEngine, type ZouipEvent, type ZouipOptions } from './engine';
+import { deFr, makeQuestion, wishLine, type Band } from './questions';
+
+// The rules themselves are tested in Rust (rust/zouip-core/tests/flight.rs, `npm run zouip:wasm`);
+// here: the committed WebAssembly, its bridge, the real worlds and the questions.
+beforeAll(async () => {
+  await loadZouipEngine();
+});
+
+const BANDS: Band[] = ['little', 'middle', 'big'];
+const PLANES = Array.from({ length: 24 }, (_, i) => (i % 4 === 3 ? 1 : 0)); // sees everything
+
+function fly(sim: ZouipSim, seconds = 500): ZouipEvent[] {
+  const out: ZouipEvent[] = [];
+  for (let i = 0; i < seconds * 2 && sim.phase !== 'end'; i++) {
+    sim.auto(30);
+    out.push(...sim.drain());
+  }
+  return out;
+}
+const make = (w: number, o: Partial<ZouipOptions> = {}) => new ZouipSim(WORLDS[w], { seed: 11, band: 'middle', level: 3, players: 1, ...o });
+
+describe('Zouip catalogue', () => {
+  it('every world has things of every size, one giant, one golden friend, and unique ids', () => {
+    const ids = WORLDS.flatMap((w) => w.items.map((i) => i.id));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ALBUM_TOTAL).toBe(ids.length);
+    for (const w of WORLDS) {
+      expect(w.items.length).toBeLessThanOrEqual(64);
+      for (let c = 1; c <= 7; c++) expect(w.items.filter((i) => i.cls === c && !i.golden).length, `${w.id} ${c}`).toBeGreaterThanOrEqual(c === 7 ? 1 : 2);
+      expect(w.items.filter((i) => i.cls === 7)).toHaveLength(1);
+      expect(w.items.filter((i) => i.golden)).toHaveLength(1);
+      for (const i of w.items) for (const l of [i.one, i.many]) expect(l.fr && l.en).toBeTruthy();
+    }
+    expect(worldById('nope')).toBe(WORLDS[0]);
+  });
+  it('paints open with the album only, the first one at once', () => {
+    expect(paintsFor(0)).toHaveLength(1);
+    expect(paintsFor(ALBUM_TOTAL)).toHaveLength(PAINTS.length);
+    expect(PAINTS.every((p, i) => i === 0 || p.need > PAINTS[i - 1].need)).toBe(true);
+  });
+});
+
+describe('Zouip engine (WebAssembly)', () => {
+  it('has the same beam sizes as the page', () => {
+    const sim = make(0);
+    for (let l = 1; l <= MAX_LEVEL; l++) {
+      sim.jump(l);
+      expect(sim.beam).toBeCloseTo(BEAM[l], 4);
+    }
+    sim.dispose();
+  });
+
+  it.each(WORLDS.map((w, i) => [w.id, i] as const))('%s can be flown to the end at every age, wishes included', (_, w) => {
+    for (const band of BANDS) {
+      const sim = make(w, { band });
+      if (band === 'middle') sim.robot(1, true);
+      const ev = fly(sim);
+      const n = (k: ZouipEvent['kind']) => ev.filter((e) => e.kind === k).length;
+      expect(sim.phase, `${band} at ${sim.time.toFixed(0)} s, level ${sim.level}`).toBe('end');
+      expect(n('grow')).toBe(MAX_LEVEL - 1);
+      expect(n('question')).toBe(3);
+      expect(n('right')).toBe(3);
+      expect(n('giant')).toBe(1);
+      expect(n('zouip')).toBe(sim.caught);
+      const r = sim.result();
+      expect(r.total).toBe(3);
+      expect(r.mistakes > 0).toBe(band === 'middle');
+      expect(sim.album.has(WORLDS[w].items.find((i) => i.cls === 7)!.id)).toBe(true);
+      sim.dispose();
+    }
+  });
+
+  it('two pilots finish together, and the album only grows', () => {
+    const known = new Set([WORLDS[0].items[0].id]);
+    const sim = make(0, { players: 2, album: known });
+    sim.robot(1, false, true);
+    const ev = fly(sim);
+    expect(sim.phase).toBe('end');
+    expect(ev.some((e) => e.kind === 'mega')).toBe(true);
+    expect(sim.found).not.toContain(WORLDS[0].items[0].id);
+    expect(known.size).toBe(1);
+    sim.dispose();
+  });
+
+  it('skipping every wish is fine: the flight still counts', () => {
+    const sim = make(2);
+    sim.step(600, [{ dx: 0, dz: 0 }]);
+    expect(sim.result()).toMatchObject({ correct: 1, mistakes: 0, total: 1 });
+    sim.dispose();
+  });
+
+  it('gives one matrix per visible thing, in the place of its kind', () => {
+    const sim = make(1);
+    const blobs = sim.draw({ t: 1, motion: 1, tiny: 0, near: 2, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES });
+    const sum = (a: Uint32Array) => a.reduce((n, v) => n + v, 0);
+    expect(sum(sim.nearN) + sum(sim.farN)).toBe(sim.count);
+    expect(blobs).toBeGreaterThan(sim.count * 0.8);
+    expect(sim.first.at(-1)).toBe(sim.count);
+    const k = sim.nearN.findIndex((n) => n > 0);
+    const m = sim.near.subarray(sim.first[k] * 16, sim.first[k] * 16 + 16);
+    expect(m[15]).toBe(1);
+    expect(Math.hypot(m[0], m[1], m[2])).toBeGreaterThan(1.5);
+    // A view that sees nothing draws nothing.
+    sim.draw({ t: 1, motion: 1, tiny: 0, near: 2, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES.map((v) => -v * 1000) });
+    expect(sum(sim.nearN) + sum(sim.farN)).toBe(0);
+    sim.dispose();
+  });
+
+  it('one step and one picture take a tiny part of an image', () => {
+    const sim = make(0, { players: 2 });
+    const view = { t: 1, motion: 1, tiny: 0, near: 2, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES };
+    for (let i = 0; i < 300; i++) sim.step(1, [{ dx: 1, dz: 0 }]);
+    const t0 = performance.now();
+    for (let i = 0; i < 600; i++) {
+      sim.step(1, [{ dx: Math.cos(i / 40), dz: Math.sin(i / 40) }]);
+      sim.draw(view);
+    }
+    const ms = (performance.now() - t0) / 600;
+    if (process.env.ZOUIP_LOG) console.log(`step + draw: ${ms.toFixed(3)} ms for ${sim.count} things`);
+    expect(ms).toBeLessThan(4);
+    sim.dispose();
+  });
+});
+
+describe('questions', () => {
+  it('have three different positive answers, the right one among them, and words in both languages', () => {
+    for (const band of BANDS)
+      for (let level = 1; level <= 5; level++)
+        for (let seed = 0; seed < 60; seed++) {
+          const t = WORLDS[seed % 5].items[seed % 12];
+          const n = 2 + (seed % 5);
+          const q = makeQuestion(band, level, t, n, seed);
+          expect(new Set(q.options).size).toBe(3);
+          expect(q.options).toContain(q.answer);
+          expect(Math.min(...q.options)).toBeGreaterThan(0);
+          expect(q.say.fr && q.say.en && q.hint.fr && q.hint.en).toBeTruthy();
+          if (band === 'little') expect(q.answer).toBeLessThanOrEqual(6);
+          if (band === 'big') expect(q.answer % n).toBe(0);
+        }
+  });
+  it('speaks good French', () => {
+    expect(deFr('escargots')).toBe('d’escargots');
+    expect(deFr('étoiles')).toBe('d’étoiles');
+    expect(deFr('grenouilles')).toBe('de grenouilles');
+    expect(wishLine(WORLDS[0].items[0], 3).fr).toBe('J’ai envie de 3 fraises ! Tu m’en attrapes ?');
+  });
+});

@@ -187,3 +187,10 @@ critters, faces, Ziggy's parcel) are drawn in code; the saucer shows the officia
 Build-time only (proc-macros, not in the WebAssembly): wasm-bindgen-macro, wasm-bindgen-macro-support,
 proc-macro2, quote, syn, bumpalo (MIT OR Apache-2.0), unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0, accepted
 by the owner on 2026-11-08).
+
+## Ziggy Zouip! engine (`rust/zouip-core/`, Rust → WebAssembly)
+
+The rules, the crowd physics, the culling and the instance matrices of `/monde/3d/zouip` are our own Rust code (MIT),
+compiled to `src/games3d/zouip/wasm/` by `npm run zouip:wasm`. Models, effects, shaders, sounds and music are built in
+code too. Crates compiled into the WebAssembly: wasm-bindgen and wasm-bindgen-shared 0.2.129, cfg-if 1.0.5, once_cell
+1.21.4 (all MIT OR Apache-2.0, used under MIT; same copyright lines as the sandbox engine above).

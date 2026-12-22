@@ -1,0 +1,643 @@
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import type { ZouipWorld } from './catalog';
+import { cloudGeometry, makeShared, placeClouds, waterGeometry, type Shared, type SparkOptions } from './fx';
+import type { Look } from './look';
+import type { BareSpot } from './models';
+
+/* TSL (three's shading language) builds graphs at run time: its types follow every swizzle and make this file
+   unreadable without helping, so the nodes are left loose here. The rest of the game stays strictly typed. */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type N = any;
+const {
+  Fn, If, abs, atan, attribute, cameraProjectionMatrix, cameraViewMatrix, clamp, color: colorNode, cos, diffuseColor, dot, exp, float, floor, fract, hash,
+    instanceIndex, instancedArray, instancedBufferAttribute, length, max, min, mix, modelWorldMatrix, mx_noise_float, normalView, normalize, output, 
+  positionGeometry,   positionLocal, positionViewDirection, positionWorld, pow, select, sin, smoothstep, step, texture, transformNormalToView, uint, uniform, uv, vec2, vec3,
+  vec4,
+} = TSL as unknown as Record<string, any>;
+
+/**
+ * The WebGPU look, for recent devices: the same world as `look-gl.ts`, plus
+ * what only the new graphics interface can do — thousands of sparks with real
+ * physics computed on the chip, and a meadow of blades that lie down under
+ * the saucer. (No full-screen glow: lamps, sparks and beam carry their own;
+ * it is lighter, and the colours stay pure.)
+ */
+
+/** Smooth noise 0–1. */
+const noise = (p: N): N => mx_noise_float(p).mul(0.5).add(0.5);
+const hue = (h: N): N => clamp(abs(fract(h.add(vec3(0, 0.667, 0.333))).mul(6).sub(3)).sub(1), 0, 1);
+
+export async function gpuReady(force: boolean): Promise<boolean> {
+  try {
+    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(o?: object): Promise<any> } }).gpu;
+    const adapter = await gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) return false;
+    // A software adapter would be slower than WebGL.
+    return force || !(adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter);
+  } catch {
+    return false;
+  }
+}
+
+export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, onLost: () => void): Promise<Look> {
+  const phone = Math.min(window.screen?.width ?? 1000, window.screen?.height ?? 1000) < 600;
+  const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  await renderer.init();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.onDeviceLost = () => onLost();
+
+  // The shared values, as uniforms of the shading language (same shape as in WebGL).
+  const base = makeShared(world);
+  const time: N = uniform(0);
+  const beam: N[] = base.uBeam.value.map((v) => uniform(v));
+  const beamColor: N = uniform(base.uBeamColor.value);
+  const rim: N = uniform(base.uRim.value);
+  const cloud: N = uniform(base.uCloud.value);
+  const shared: Shared = { uTime: time, uBeam: { value: beam.map((b) => b.value) }, uBeamColor: beamColor, uRim: rim, uCloud: cloud };
+
+  const beamLight = (soft: number): N => beam.reduce((sum: N, b: N) => sum.add(b.w.mul(float(1).sub(smoothstep(0.7, 1.12, length(positionWorld.xz.sub(b.xy)).div(b.z))))), float(0)).mul(soft);
+  const cloudShade = (k: N): N => {
+    const n = noise(positionWorld.xz.mul(0.045).add(time.mul(vec2(0.035, 0.02)))).mul(0.7).add(noise(positionWorld.xz.mul(0.12).add(time.mul(vec2(0.05, 0.03)))).mul(0.3));
+    return float(1).sub(k.mul(smoothstep(0.46, 0.72, n)));
+  };
+
+  const trash: { dispose(): void }[] = [];
+  const updates: ((dt: number) => void)[] = [];
+  const lighter: (() => void)[] = [];
+  let light2 = false;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+
+  const toy: Look['toy'] = (o = {}) => {
+    const p: any = { vertexColors: true, ...o.extra };
+    const m: any = o.varnish
+      ? new THREE.MeshPhysicalNodeMaterial({ ...p, roughness: o.roughness ?? 0.35, metalness: o.metalness ?? 0, clearcoat: 1, clearcoatRoughness: 0.12 })
+      : o.plain
+        ? new THREE.MeshLambertNodeMaterial(p)
+        : new THREE.MeshStandardNodeMaterial({ ...p, roughness: o.roughness ?? 0.48, metalness: o.metalness ?? 0 });
+    if (o.ground) {
+      const n = noise(positionWorld.xz.mul(0.45)).mul(0.6).add(noise(positionWorld.xz.mul(2.3)).mul(0.4));
+      m.colorNode = colorNode(p.color ?? '#ffffff').mul(n.mul(0.24).add(0.87));
+    }
+    if (o.wind) {
+      const s = sin(time.mul(2.1).add(positionLocal.x.mul(0.35)).add(positionLocal.z.mul(0.22)));
+      m.positionNode = positionLocal.add(vec3(s.mul(0.13).add(0.1), 0, s.mul(0.05)).mul(positionGeometry.y));
+    }
+    let lit: N = o.still ? output.rgb : output.rgb.mul(cloudShade(cloud));
+    if (!o.ground) lit = lit.add(rim.mul(pow(float(1).sub(clamp(dot(normalView, positionViewDirection), 0, 1)), 2.6)).mul(diffuseColor.rgb.add(0.35)));
+    if (!o.still) lit = lit.add(diffuseColor.rgb.mul(beamColor).mul(beamLight(0.42)));
+    m.outputNode = vec4(lit, output.a);
+    return m;
+  };
+
+  /** Unlit and see-through: all the lights and effects. */
+  const light = (rgb: N, a: N, opts: { additive?: boolean; side?: THREE.Side; sprite?: boolean } = {}): any => {
+    const m: any = opts.sprite ? new THREE.SpriteNodeMaterial() : new THREE.MeshBasicNodeMaterial();
+    Object.assign(m, { transparent: true, depthWrite: false, fog: false, side: opts.side ?? THREE.FrontSide });
+    if (opts.additive) m.blending = THREE.AdditiveBlending;
+    m.colorNode = rgb;
+    m.opacityNode = a;
+    return m;
+  };
+  /** Size in world units, whatever the scale of the parents. */
+  const worldSize = (s: N): N => vec2(s).div(vec2(length(modelWorldMatrix.element(0).xyz), length(modelWorldMatrix.element(1).xyz)));
+
+  /* ───────────── Sky, clouds, water ───────────── */
+
+  const sky: Look['sky'] = () => {
+    const night = world.id === 'espace';
+    const d: N = normalize(positionLocal);
+    let c: N = mix(colorNode(world.sky[1]), colorNode(world.sky[0]), smoothstep(-0.42, 0.3, d.y));
+    if (night) {
+      c = c.add(vec3(0.55, 0.16, 0.65).mul(noise(d.mul(4)).mul(noise(d.mul(7).add(9)))).mul(0.9)).add(vec3(0.05, 0.28, 0.5).mul(noise(d.mul(5).add(3))).mul(0.35));
+      const g = d.xy.div(abs(d.z).add(0.35)).mul(42);
+      const id = floor(g).add(500);
+      const h = hash(id.x.mul(1013).add(id.y).add(step(0, d.z).mul(77)));
+      const st = step(0.86, h).mul(smoothstep(h.mul(0.24), 0, length(fract(g).sub(0.5).sub(vec2(hash(id.x.add(id.y.mul(317))), hash(id.y.add(id.x.mul(911)))).sub(0.5).mul(0.5)))));
+      c = c.add(vec3(1.6, 1.5, 1.9).mul(st).mul(sin(time.mul(2).add(h.mul(90))).mul(0.4).add(0.6)));
+    } else {
+      const sun = normalize(vec3(0.42, 0.1, -0.9));
+      const s = max(dot(d, sun), 0);
+      const q = d.sub(sun.mul(s));
+      const an = atan(q.y, q.x);
+      const rays = sin(an.mul(9).add(time.mul(0.12))).mul(sin(an.mul(5).sub(time.mul(0.07)))).mul(0.5).add(0.5);
+      c = c.add(vec3(1, 0.86, 0.56).mul(pow(s, 6).mul(0.2).mul(rays.mul(0.6).add(0.6)).add(pow(s, 180).mul(1.6))));
+    }
+    const m: any = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false });
+    m.colorNode = c;
+    // Always all around the camera, at no distance.
+    m.vertexNode = cameraProjectionMatrix.mul(vec4(cameraViewMatrix.mul(vec4(positionLocal, 0)).xyz, 1));
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(10, 40, 24), m);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = -10;
+    return mesh;
+  };
+
+  const clouds: Look['clouds'] = (radius, count, r) => {
+    const night = world.id === 'espace';
+    const mat = toy({ plain: true, still: true, extra: { color: night ? '#7a55d8' : '#ffffff', emissive: night ? '#3b1f86' : world.sky[1], emissiveIntensity: night ? 0.5 : 0.32, fog: false } }) as any;
+    return placeClouds(new THREE.InstancedMesh(cloudGeometry(), mat, count), radius, r);
+  };
+
+  const water: Look['water'] = (ponds, colors, opts) => {
+    const foam = opts.foam === false ? 0 : 1;
+    const scale = opts.scale ?? 1;
+    const edge: N = attribute('aEdge', 'float');
+    const p: N = positionWorld.xz.mul(0.55 * scale);
+    const w = p.add(vec2(noise(p.mul(0.8).add(time.mul(0.25))), noise(p.mul(0.8).sub(time.mul(0.21)).add(7))).mul(1.8));
+    const vein = (q: N, k: number) => pow(float(1).sub(abs(noise(q).sub(0.5)).mul(2)), k);
+    const veins = vein(w.mul(1.3).add(time.mul(0.18)), 9).add(vein(w.mul(2.1).sub(time.mul(0.23)).add(20), 10).mul(0.6));
+    const deep = colorNode(colors.deep);
+    const pale = colorNode(colors.light);
+    let c: N = mix(deep, pale, smoothstep(0.35, 1, edge).mul(0.6 * foam).add(noise(p.mul(0.5).add(time.mul(0.06))).mul(0.35))).add(pale.mul(veins).mul(0.5));
+    const glint = smoothstep(0.78, 0.9, noise(p.mul(7).add(time.mul(0.7)))).mul(smoothstep(0.55, 0.8, noise(p.mul(3).sub(time.mul(0.4)))));
+    c = c.add(glint.mul(1.4));
+    // Rings on the water under the saucer.
+    for (const b of beam) {
+      const d = length(positionWorld.xz.sub(b.xy)).div(b.z);
+      c = c.add(pale.mul(sin(d.mul(16).sub(time.mul(9))).mul(0.5).add(0.5).mul(smoothstep(2.2, 0.9, d)).mul(b.w).mul(0.35)));
+    }
+    if (foam) {
+      const shore = float(1).sub(float(1).sub(edge).div(opts.shore ?? 1)).add(sin(time.mul(1.4).add(positionWorld.x.add(positionWorld.z).mul(1.3 * scale))).mul(0.035)).add(noise(positionWorld.xz.mul(1.6 * scale)).mul(0.05));
+      c = mix(c, vec3(1), clamp(smoothstep(0.93, 0.97, shore).add(smoothstep(0.03, 0, abs(shore.sub(0.84))).mul(0.45)), 0, 1));
+    }
+    c = c.add(beamColor.mul(beamLight(0.22)));
+    const m: any = new THREE.MeshBasicNodeMaterial({ depthWrite: false });
+    m.colorNode = c;
+    return new THREE.Mesh(waterGeometry(ponds, opts.y), m);
+  };
+
+  /* ───────────── Sparks: physics on the chip ───────────── */
+
+  const sparks: Look['sparks'] = () => {
+    const MAX = phone ? 7000 : 16000;
+    const pos: N = instancedArray(MAX, 'vec4'); // xyz, age
+    const vel: N = instancedArray(MAX, 'vec4'); // xyz, life
+    const col: N = instancedArray(MAX, 'vec4'); // rgb, size
+    const how: N = instancedArray(MAX, 'vec4'); // kind, gravity, drag, spin
+    const dt: N = uniform(0);
+    const u = {
+      start: uniform(0, 'uint') as N, seed: uniform(0) as N, at: uniform(new THREE.Vector4()) as N, ring: uniform(0) as N,
+      move: uniform(new THREE.Vector4()) as N, look: uniform(new THREE.Vector4()) as N, flat: uniform(0) as N,
+      colors: Array.from({ length: 5 }, () => uniform(new THREE.Color())) as N[], nColors: uniform(1) as N, total: uniform(1) as N,
+    };
+    const born = Fn(() => {
+      const i: N = u.start.add(instanceIndex).mod(uint(MAX));
+      const r = (k: number): N => hash(float(instanceIndex).mul(7.13).add(u.seed).add(k * 131.7));
+      const a = select(u.ring.greaterThan(0), float(instanceIndex).div(u.total), r(1)).mul(6.28318);
+      const el = select(u.flat.greaterThan(0.5), float(0.08), r(2).mul(1.5).sub(0.35));
+      const s = u.move.x.mul(r(3).mul(0.6).add(0.55));
+      const dir = vec3(cos(a), 0, sin(a));
+      pos.element(i).assign(vec4(u.at.xyz.add(dir.mul(u.ring)), r(4).mul(-0.05)));
+      vel.element(i).assign(vec4(dir.mul(cos(el)).mul(s).add(vec3(0, sin(el).mul(s).add(u.move.y.mul(r(5).mul(0.6).add(0.6))), 0)), u.look.x.mul(r(6).mul(0.5).add(0.7))));
+      const k = floor(r(7).mul(u.nColors));
+      let c: N = u.colors[0];
+      for (let q = 1; q < 5; q++) c = mix(c, u.colors[q], step(q - 0.5, k));
+      col.element(i).assign(vec4(c, u.look.y.mul(r(8).mul(0.7).add(0.6))));
+      how.element(i).assign(vec4(u.look.z, u.move.z, select(u.look.z.greaterThan(1.5), float(2.6), float(1.1)), r(9).mul(6).sub(3)));
+    })().compute(512);
+    const live = Fn(() => {
+      const p: N = pos.element(instanceIndex);
+      const v: N = vel.element(instanceIndex);
+      If(p.w.lessThan(v.w), () => {
+        const h: N = how.element(instanceIndex);
+        const size: N = col.element(instanceIndex).w;
+        p.w.addAssign(dt);
+        // A light, whirling air, gravity, and a floor that bounces.
+        const swirl = vec3(noise(p.zy.mul(0.4).div(size.add(0.3)).add(time)).sub(0.5), noise(p.xz.mul(0.4).div(size.add(0.3)).sub(time)).sub(0.5), noise(p.xy.mul(0.4).div(size.add(0.3)).add(time.mul(0.8))).sub(0.5));
+        const nv = v.xyz.add(swirl.mul(length(v.xyz)).mul(dt).mul(3.2)).mul(exp(h.z.negate().mul(dt))).toVar();
+        nv.y.subAssign(h.y.mul(dt));
+        const np = p.xyz.add(nv.mul(dt)).toVar();
+        const low = size.mul(0.35);
+        If(np.y.lessThan(low), () => {
+          np.y.assign(low);
+          nv.y.assign(abs(nv.y).mul(0.5));
+          nv.x.mulAssign(0.8);
+          nv.z.mulAssign(0.8);
+        });
+        p.xyz.assign(np);
+        v.xyz.assign(nv);
+      });
+    })().compute(MAX);
+
+    const P: N = pos.toAttribute();
+    const V: N = vel.toAttribute();
+    const C: N = col.toAttribute();
+    const H: N = how.toAttribute();
+    const l: N = clamp(P.w.div(max(V.w, 0.001)), 0, 1).toVarying();
+    const alive: N = step(0.0001, V.w).mul(step(P.w, V.w));
+    const puff = step(1.5, H.x);
+    const grow = mix(float(1).sub(l.mul(l)).mul(min(1, l.mul(12).add(0.25))), l.mul(0.9).add(0.45), puff);
+    const q0: N = uv().mul(2).sub(1);
+    const spin = H.w.toVarying().mul(P.w.toVarying());
+    const q: N = vec2(q0.x.mul(cos(spin)).sub(q0.y.mul(sin(spin))), q0.x.mul(sin(spin)).add(q0.y.mul(cos(spin))));
+    const r: N = length(q0);
+    const kind: N = H.x.toVarying();
+    const is = (k: number): N => step(k - 0.5, kind).mul(step(kind, k + 0.5));
+    const rgb: N = C.rgb.toVarying();
+    // Soft light, star, puff of dust, soap bubble.
+    const soft = pow(max(0, float(1).sub(r)), 2);
+    const e = float(0.44).div(float(1).sub(abs(fract(atan(q.y, q.x).mul(0.79577)).sub(0.5)).mul(2).mul(0.53)));
+    const star = smoothstep(e, e.sub(0.12), r);
+    const dust = smoothstep(1, 0.35, r).mul(float(1).sub(l)).mul(0.4);
+    const soap = smoothstep(1, 0.94, r).mul(smoothstep(0.66, 0.95, r).mul(0.8).add(0.16)).add(smoothstep(0.24, 0.12, length(q0.sub(vec2(-0.35, 0.38)))).mul(0.8)).mul(float(1).sub(l.mul(l)));
+    const a: N = clamp(soft.mul(is(0)).add(star.mul(is(1))).add(dust.mul(is(2))).add(soap.mul(is(3))), 0, 1);
+    const solid = is(0).mul(0.35).add(is(1)).add(is(2)).add(is(3).mul(0.4));
+    const c = mix(rgb, vec3(1), soft.mul(soft).mul(0.55).mul(is(0)).add(is(1).mul(0.4).mul(pow(max(0, float(1).sub(r)), 2)))).mul(mix(1.2, 1, puff.toVarying()));
+    const m: any = new THREE.SpriteNodeMaterial();
+    Object.assign(m, { transparent: true, depthWrite: false, fog: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
+    m.positionNode = P.xyz;
+    m.scaleNode = C.w.mul(grow).mul(alive);
+    m.outputNode = vec4(c.mul(a), a.mul(solid));
+    const sprite = new THREE.Sprite(m);
+    sprite.count = MAX;
+    sprite.frustumCulled = false;
+    sprite.renderOrder = 7;
+
+    const queue: { x: number; y: number; z: number; o: SparkOptions }[] = [];
+    let next = 0;
+    updates.push((d) => {
+      for (const { x, y, z, o } of queue.splice(0, 24)) {
+        // WebGPU can afford a crowd: six times more sparks than asked, a bit smaller.
+        const n = Math.min(512, Math.round(o.n * (o.kind === 2 || o.kind === 3 ? 1.6 : phone || light2 ? 3 : 6)));
+        const many = n > o.n * 2;
+        u.start.value = next;
+        next = (next + n) % MAX;
+        u.seed.value = Math.random() * 1000;
+        u.at.value.set(x, y, z, 0);
+        u.ring.value = o.ring ?? 0;
+        u.flat.value = o.flat ? 1 : 0;
+        u.total.value = n;
+        u.move.value.set(o.speed * (many ? 1.25 : 1), o.up ?? 0, o.gravity ?? 0, 0);
+        u.look.value.set((o.life ?? 0.9) * (many ? 1.3 : 1), o.size * (many ? 0.62 : 1), o.kind ?? 0, 0);
+        const cs = Array.isArray(o.color) ? o.color : [o.color];
+        u.nColors.value = Math.min(5, cs.length);
+        cs.slice(0, 5).forEach((v, i) => u.colors[i].value.set(v));
+        renderer.compute(born, n);
+      }
+      dt.value = Math.min(d, 0.05);
+      renderer.compute(live);
+    });
+    return {
+      object: sprite,
+      emit: (x, y, z, _now, o) => {
+        queue.push({ x, y, z, o });
+      },
+    };
+  };
+
+  /* ───────────── Waves, beam, ribbon, halos, flakes ───────────── */
+
+  const waves: Look['waves'] = () => {
+    const group = new THREE.Group();
+    const geo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+    const items = Array.from({ length: 7 }, () => {
+      const t: N = uniform(1);
+      const c: N = uniform(new THREE.Color());
+      const r: N = length(uv().mul(2).sub(1));
+      const w = mix(0.3, 0.06, t);
+      const a = smoothstep(1, 0.97, r).mul(smoothstep(float(1).sub(w.mul(2.2)), float(1).sub(w.mul(0.3)), r)).mul(pow(float(1).sub(t), 1.4));
+      const m = new THREE.Mesh(geo, light(c, a, { additive: true}));
+      m.visible = false;
+      m.renderOrder = 6;
+      group.add(m);
+      return { m, u: t, c, t: 1, dur: 1, r: 1 };
+    });
+    return {
+      group,
+      open(x, y, z, radius, color, dur = 0.7, power = 1.6) {
+        const it = items.find((i) => i.t >= 1) ?? items[0];
+        Object.assign(it, { t: 0, dur, r: radius });
+        it.m.position.set(x, y, z);
+        it.c.value.set(color).multiplyScalar(power);
+        it.m.visible = true;
+      },
+      update(dt) {
+        for (const i of items) {
+          if (i.t >= 1) continue;
+          i.t = Math.min(1, i.t + dt / i.dur);
+          i.m.scale.setScalar(Math.max(0.01, i.r * (1 - (1 - i.t) ** 3)));
+          i.u.value = i.t;
+          i.m.visible = i.t < 1;
+        }
+      },
+    };
+  };
+
+  const beamFx: Look['beam'] = (color) => {
+    const power: N = uniform(0);
+    const mega: N = uniform(0);
+    const size: N = uniform(1);
+    const tint = colorNode(new THREE.Color(color).lerp(new THREE.Color('#ffffff'), 0.35));
+    const v: N = uv();
+    const spiral = smoothstep(0.6, 1, sin(v.x.mul(3).add(v.y.mul(2.6)).sub(time.mul(1.5)).mul(6.2831)).mul(0.5).add(0.5));
+    const rings = smoothstep(0.75, 1, sin(v.y.mul(4).sub(time.mul(2)).mul(6.2831)).mul(0.5).add(0.5));
+    const mist = noise(vec2(v.x.mul(9), v.y.mul(3).sub(time.mul(1.4))));
+    const edge = pow(float(1).sub(abs(dot(normalView, positionViewDirection))), 3);
+    const a = float(0.08).add(spiral.mul(0.2)).add(rings.mul(0.16)).add(edge.mul(0.34)).add(mist.mul(0.1)).mul(mix(1, 0.85, v.y)).mul(smoothstep(0, 0.05, v.y)).mul(power);
+    const c = mix(tint, hue(v.y.mul(1.2).sub(time.mul(0.7))).mul(1.25).add(0.25), mega.mul(0.8)).mul(spiral.mul(0.5).add(1.05));
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 1, 1, 64, 1, true).translate(0, 0.5, 0), light(c, clamp(a, 0, 0.85), { side: THREE.DoubleSide}));
+    cone.renderOrder = 4;
+
+    const p: N = uv().mul(2).sub(1).mul(1.15);
+    const r: N = length(p);
+    const an = atan(p.y, p.x).div(6.2831);
+    const line = smoothstep(0.045, 0.02, abs(r.sub(0.97)));
+    const dash = smoothstep(0.02, 0, abs(r.sub(0.86))).mul(smoothstep(0.35, 0.42, abs(fract(an.mul(14).sub(time.mul(0.6))).sub(0.5)).add(0.2)));
+    const arms = smoothstep(0.62, 1, sin(an.mul(4).add(r.mul(1.6)).add(time.mul(0.9)).mul(6.2831)).mul(0.5).add(0.5)).mul(smoothstep(0.95, 0.1, r));
+    const sc = mix(tint, hue(an.add(time.mul(0.5))).add(0.2), mega.mul(0.8));
+    const spot = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.3, 2.3).rotateX(-Math.PI / 2),
+      light(mix(sc, vec3(1), line.mul(0.6)).mul(line.mul(0.7).add(1)), clamp(line.add(dash.mul(0.8)).add(arms.mul(0.22)).add(smoothstep(1.14, 0.95, r).mul(0.12)), 0, 1).mul(min(1, power)), {})
+    );
+    spot.renderOrder = 2;
+
+    // Motes of light in a whirl, up to the hatch.
+    const count = phone ? 160 : 420;
+    const i: N = float(instanceIndex);
+    const h1 = hash(i);
+    const h2 = hash(i.add(911));
+    const h3 = hash(i.add(3571));
+    const h: N = fract(h3.add(time.mul(h2.mul(0.35).add(0.3)).mul(mega.add(1))));
+    const rad = mix(0.96, 0.18, pow(h, 0.8)).mul(h2.mul(0.45).add(0.55));
+    const ang = h1.mul(6.2831).add(h.mul(9)).add(time.mul(0.6));
+    const mote = light(tint.mul(1.5).add(0.4), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2).mul(sin(h.mul(3.1416)).toVarying()).mul(min(1, power)), { sprite: true, additive: true});
+    mote.positionNode = vec3(cos(ang).mul(rad), h, sin(ang).mul(rad));
+    mote.scaleNode = worldSize(size.mul(h1.mul(0.8).add(0.3)));
+    const dust = new THREE.Sprite(mote);
+    dust.count = count;
+    dust.frustumCulled = false;
+    dust.renderOrder = 5;
+    cone.add(dust);
+    return { cone, spot, uniforms: { uPower: power, uMega: mega, uSize: size } };
+  };
+
+  const ribbon: Look['ribbon'] = (color) => {
+    const n = 40;
+    const pts = Array.from({ length: n }, () => new THREE.Vector3());
+    const g = new THREE.BufferGeometry();
+    const at = new THREE.BufferAttribute(new Float32Array(n * 6), 3).setUsage(THREE.DynamicDrawUsage);
+    const uvs: number[] = [];
+    const idx: number[] = [];
+    for (let i = 0; i < n; i++) {
+      uvs.push(0, i / (n - 1), 1, i / (n - 1));
+      if (i < n - 1) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    g.setAttribute('position', at);
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    g.setIndex(idx);
+    const mega: N = uniform(0);
+    const alpha: N = uniform(0);
+    const v: N = uv();
+    const x = abs(v.x.mul(2).sub(1));
+    const lines = max(smoothstep(0.16, 0, abs(x.sub(0.82))), smoothstep(1, 0, x).mul(0.35));
+    const c = mix(mix(colorNode(color), vec3(1), 0.4), hue(v.x.mul(0.83)).mul(1.2).add(0.12), mega).mul(1.2);
+    const mesh = new THREE.Mesh(g, light(c, mix(lines.mul(0.6), smoothstep(1, 0.92, x).mul(0.8), mega).mul(pow(float(1).sub(v.y), 1.5)).mul(alpha), { side: THREE.DoubleSide}));
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    const side = new THREE.Vector3();
+    return {
+      mesh,
+      update(head, width, power, m, dt) {
+        if (pts[0].lengthSq() === 0) pts.forEach((q) => q.copy(head));
+        pts[0].copy(head);
+        const k = 1 - Math.exp(-dt * 46);
+        for (let i = 1; i < n; i++) pts[i].lerp(pts[i - 1], k);
+        alpha.value = power;
+        mega.value = m;
+        mesh.visible = power > 0.02;
+        if (!mesh.visible) return;
+        for (let i = 0; i < n; i++) {
+          const a = pts[Math.max(0, i - 1)];
+          const b = pts[Math.min(n - 1, i + 1)];
+          side.set(b.z - a.z, 0, a.x - b.x);
+          const l = side.length();
+          const w = l > 1e-4 ? (width * (1 - (i / n) * 0.45)) / l : 0;
+          at.setXYZ(i * 2, pts[i].x - side.x * w, pts[i].y, pts[i].z - side.z * w);
+          at.setXYZ(i * 2 + 1, pts[i].x + side.x * w, pts[i].y, pts[i].z + side.z * w);
+        }
+        at.needsUpdate = true;
+      },
+    };
+  };
+
+  const halo: Look['halo'] = (at, colors) => {
+    const size: N = uniform(1);
+    const P: N = instancedBufferAttribute(new THREE.InstancedBufferAttribute(new Float32Array(at), 3));
+    const C: N = instancedBufferAttribute(new THREE.InstancedBufferAttribute(new Float32Array(colors), 3)).toVarying();
+    const m = light(C, pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2.2).mul(0.6), { sprite: true, additive: true });
+    m.positionNode = P;
+    m.scaleNode = worldSize(size);
+    const s = new THREE.Sprite(m);
+    s.count = at.length / 3;
+    s.frustumCulled = false;
+    s.renderOrder = 6;
+    return { object: s, size: (v) => void (size.value = v) };
+  };
+
+  const flakes: Look['flakes'] = (color, fall) => {
+    const drift: N = uniform(0);
+    const i: N = float(instanceIndex);
+    const h1 = hash(i);
+    const h2 = hash(i.add(433));
+    const h3 = hash(i.add(8191));
+    const y = fract(h2.sub(drift.mul(h3.mul(0.6).add(0.7))));
+    const m = light(colorNode(color), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 1.4).mul(0.9), { sprite: true});
+    m.positionNode = vec3(h1.sub(0.5).mul(2).add(sin(drift.mul(5).add(h2.mul(40))).mul(0.02)), y, h3.sub(0.5).mul(2));
+    m.scaleNode = h2.mul(0.012).add(0.006);
+    const s = new THREE.Sprite(m);
+    s.count = phone ? 900 : 2600;
+    s.frustumCulled = false;
+    s.renderOrder = 5;
+    return {
+      object: s,
+      update(center, span, dt, motion) {
+        s.scale.setScalar(span);
+        s.position.set(center.x, 0, center.z);
+        drift.value += fall * dt * motion;
+      },
+    };
+  };
+
+  /* ───────────── The meadow ───────────── */
+
+  /** Where grass grows, painted once: white = grass. */
+  const grassMask = (bare: BareSpot[], lawns: BareSpot[] | null) => {
+    const R = 86;
+    const c = document.createElement('canvas');
+    c.width = c.height = 512;
+    const g = c.getContext('2d')!;
+    const k = 512 / (2 * R);
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, 512, 512);
+    g.translate(256, 256);
+    g.scale(k, k);
+    const blob = (s: BareSpot) => {
+      g.save();
+      g.translate(s.x, s.z);
+      g.rotate(-(s.rot ?? 0));
+      g.beginPath();
+      if (s.square) g.rect(-s.rx, -s.rz, s.rx * 2, s.rz * 2);
+      else g.ellipse(0, 0, s.rx, s.rz, 0, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    };
+    g.fillStyle = '#fff';
+    if (lawns) lawns.forEach(blob);
+    else {
+      g.beginPath();
+      g.arc(0, 0, 82, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = '#000';
+    bare.forEach(blob);
+    const t = new THREE.CanvasTexture(c);
+    t.flipY = false;
+    t.generateMipmaps = false;
+    t.minFilter = THREE.LinearFilter;
+    return { t, R };
+  };
+
+  const meadow: Look['meadow'] = (bare, lawns) => {
+    const { t: mask, R } = grassMask(bare, lawns);
+    trash.push(mask);
+    // A blade: five triangles that narrow to a point.
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([-0.5, 0, 0, 0.5, 0, 0, -0.42, 0.35, 0, 0.42, 0.35, 0, -0.28, 0.7, 0, 0.28, 0.7, 0, 0, 1, 0], 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(Array.from({ length: 7 }, () => [0, 1, 0]).flat(), 3));
+    g.setIndex([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6]);
+    const count = phone ? 16000 : 46000;
+    const mid: N = uniform(new THREE.Vector2());
+    const tile: N = uniform(20);
+    const tall: N = uniform(0.4);
+    const i: N = float(instanceIndex);
+    const rnd = (k: number): N => hash(i.add(k * 1373));
+    // The same blades around the camera wherever it goes: an endless meadow.
+    const at: N = mid.add(fract(vec2(rnd(1), rnd(2)).sub(mid.div(tile)).add(0.5)).sub(0.5).mul(tile));
+    const rim2 = smoothstep(0.5, 0.36, length(at.sub(mid)).div(tile));
+    const grow = texture(mask, at.div(2 * R).add(0.5)).level(0).r.mul(rim2);
+    const y: N = positionGeometry.y;
+    const turn = rnd(3).mul(6.2831);
+    const high = tall.mul(rnd(4).mul(0.75).add(0.55)).mul(grow);
+    const gust = noise(at.mul(0.1).add(time.mul(vec2(0.55, 0.3))));
+    let bend: N = vec2(gust.sub(0.35).mul(0.9), gust.sub(0.5).mul(0.5)).add(vec2(cos(turn), sin(turn)).mul(0.22)).add(vec2(sin(time.mul(3).add(rnd(5).mul(40))).mul(0.06), 0));
+    let flat: N = float(0);
+    for (const b of beam) {
+      // The breath of the saucer: blades lie down outwards, in waves.
+      const away = at.sub(b.xy);
+      const d = length(away).div(b.z);
+      const push = smoothstep(2.3, 0.5, d).mul(b.w);
+      bend = bend.add(away.div(max(length(away), 0.01)).mul(push).mul(sin(d.mul(9).sub(time.mul(13))).mul(0.35).add(1.15)));
+      flat = flat.add(push);
+    }
+    const over = clamp(length(bend), 0, 1.5);
+    const h2 = y.mul(y);
+    const local = vec3(
+      at.x.add(cos(turn).mul(positionGeometry.x).mul(tall).mul(0.16)).add(bend.x.mul(h2).mul(high)),
+      // Where nothing grows, blades wait under the ground.
+      y.mul(high).mul(float(1).sub(over.mul(over).mul(0.32).mul(y))).sub(step(grow, 0.03).mul(6)),
+      at.y.add(sin(turn).mul(positionGeometry.x).mul(tall).mul(0.16)).add(bend.y.mul(h2).mul(high))
+    );
+    const m: any = new THREE.MeshLambertNodeMaterial({ side: THREE.DoubleSide });
+    m.positionNode = local;
+    m.normalNode = transformNormalToView(vec3(0, 1, 0));
+    const lawn = colorNode(lawns ? '#8edb74' : world.ground[0]);
+    const tip = mix(lawn, colorNode('#d6f78a'), rnd(6).mul(0.55).add(gust.mul(0.35)));
+    m.colorNode = mix(lawn.mul(0.62), tip, y.mul(0.9).add(0.12)).mul(rnd(7).mul(0.22).add(0.9)).toVarying();
+    m.outputNode = vec4(output.rgb.mul(cloudShade(cloud)).add(diffuseColor.rgb.mul(beamColor).mul(beamLight(0.5))).add(diffuseColor.rgb.mul(clamp(flat, 0, 1)).mul(0.12)), output.a);
+    const mesh: any = new THREE.Mesh(g, m);
+    mesh.count = count;
+    lighter.push(() => (mesh.count = Math.floor(count / 2)));
+    mesh.frustumCulled = false;
+    mesh.receiveShadow = true;
+    return {
+      object: mesh,
+      update(center, span) {
+        mid.value.set(center.x, center.z);
+        tile.value = Math.min(190, span * 2.1);
+        tall.value = 0.42 * (span / 14) ** 0.55;
+      },
+    };
+  };
+
+  /* ───────────── Light and picture ───────────── */
+
+  const environment: Look['environment'] = (scene, ziggy) => {
+    const s = new THREE.Scene();
+    const y: N = normalize(positionLocal).y;
+    const c = (v: string, k = 1) => new THREE.Color(v).multiplyScalar(k);
+    const back: any = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide });
+    back.colorNode = mix(mix(colorNode(c(world.sky[1], 1.2)), colorNode(c(world.ground[0], 0.75)), clamp(y.mul(-5), 0, 1)), colorNode(c(world.sky[0], 1.1).lerp(c('#ffffff'), 0.25)), pow(max(y, 0), 0.5));
+    s.add(new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), back));
+    for (const [x, h, z, w, k] of [[4, 7, 4, 3.2, 9], [-6, 5, 2, 2.2, 5], [0, 4, -7, 4, 3]] as const) {
+      const q = new THREE.Mesh(new THREE.CircleGeometry(w, 24), new THREE.MeshBasicNodeMaterial({ color: c('#fff6e4', k), side: THREE.DoubleSide }));
+      q.position.set(x, h, z);
+      q.lookAt(0, 0, 0);
+      s.add(q);
+    }
+    const env = pmrem.fromScene(s, 0.02);
+    const studio = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    trash.push(env, studio);
+    scene.environment = env.texture;
+    scene.environmentIntensity = 0.24;
+    ziggy.traverse((o) => {
+      const mats = (o as THREE.Mesh).material;
+      for (const m of Array.isArray(mats) ? mats : mats ? [mats] : [])
+        if (m instanceof THREE.MeshStandardMaterial) {
+          m.envMap = studio.texture;
+          m.envMapIntensity = 0.85;
+        }
+    });
+  };
+
+  return {
+    kind: 'webgpu',
+    renderer: renderer as unknown as Look['renderer'],
+    shared,
+    rich: true,
+    toy,
+    lamp(color, power) {
+      const m: any = new THREE.MeshBasicNodeMaterial();
+      const c = colorNode(new THREE.Color(color));
+      m.colorNode = c.mul(power);
+      return m;
+    },
+    sky,
+    clouds,
+    water,
+    sparks,
+    waves,
+    beam: beamFx,
+    ribbon,
+    halo,
+    flakes,
+    meadow,
+    environment,
+    async warmUp(scene, camera) {
+      for (const u of updates) u(0.016);
+      await renderer.compileAsync(scene, camera);
+    },
+    render(scene, camera, dt) {
+      for (const u of updates) u(dt);
+      renderer.render(scene, camera);
+    },
+    resized() {},
+    // Half the sparks and half the meadow: the picture stays the same, twice lighter.
+    lighten() {
+      if (light2) return false;
+      light2 = true;
+      for (const f of lighter) f();
+      return true;
+    },
+    info: () => ({ calls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles }),
+    dispose() {
+      renderer.onDeviceLost = () => {};
+      for (const t of trash) t.dispose();
+      pmrem.dispose();
+      renderer.dispose();
+    },
+  };
+}

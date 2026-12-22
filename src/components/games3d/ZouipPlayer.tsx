@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Link } from '@/i18n/navigation';
 import { useReducedMotion } from '@/lib/use-reduced-motion';
 import type { ZouipGame, ZouipState } from '@/games3d/zouip/ZouipGame';
-import type { ZouipEvent } from '@/games3d/zouip/logic';
+import type { ZouipEvent } from '@/games3d/zouip/engine';
 import { ALBUM_TOTAL, PAINTS, WORLDS, paintsFor, type ZouipWorld } from '@/games3d/zouip/catalog';
 import { SKILL_BY_BAND, wishLine, type Band, type Question } from '@/games3d/zouip/questions';
 import { addToAlbum, makeZouipStore, type ZouipSave } from '@/games3d/zouip/save';
@@ -121,6 +121,8 @@ export function ZouipPlayer() {
   const [flights, setFlights] = useState(0);
   const talk = useRef({ busy: 0, n: 0 });
   const starting = useRef(false);
+  const gone = useRef(false);
+  const [plain, setPlain] = useState(false);
 
   useEffect(() => {
     setSupported(webglOk());
@@ -234,7 +236,8 @@ export function ZouipPlayer() {
       const [{ ZouipGame }, font] = await Promise.all([import('@/games3d/zouip/ZouipGame'), canvasFont()]);
       if (!canvas.current) return;
       const reduceMotion = Boolean(reduce) || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-      game.current = new ZouipGame(
+      const query = new URLSearchParams(window.location.search).get('gpu');
+      const made = await ZouipGame.create(
         canvas.current,
         {
           world: w,
@@ -246,6 +249,15 @@ export function ZouipPlayer() {
           font,
           reduceMotion,
           seed: Math.floor(Math.random() * 1e6),
+          // `?gpu=1` / `?gpu=0`: to compare both graphics on a device.
+          graphics: plain || query === '0' ? 'webgl' : query === '1' ? 'webgpu' : 'auto',
+          onGraphicsLost: () => {
+            // A new canvas, the simple graphics, and the child picks a world again: the album is safe.
+            game.current?.dispose();
+            game.current = null;
+            setPlain(true);
+            setPhase('intro');
+          },
         },
         {
           onState: setState,
@@ -259,6 +271,8 @@ export function ZouipPlayer() {
           },
         }
       );
+      if (gone.current) return made.dispose();
+      game.current = made;
     } catch {
       setSupported(false);
       setPhase('intro');
@@ -273,14 +287,15 @@ export function ZouipPlayer() {
     say([tr(w.hello, locale), tr(T.how, locale).split('.')[0] + '.']);
   };
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
       game.current?.dispose();
       game.current = null;
       stopSpeaking();
-    },
-    []
-  );
+    };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -317,7 +332,7 @@ export function ZouipPlayer() {
 
   return (
     <div ref={root} className="fixed inset-0 z-[60] overflow-hidden bg-[#8fd3ff] text-[#2b2150]">
-      <canvas key="c" ref={canvas} className="absolute inset-0 h-full w-full touch-none select-none" aria-label={tr(T.title, locale)} />
+      <canvas key={plain ? 'gl' : 'auto'} ref={canvas} className="absolute inset-0 h-full w-full touch-none select-none" aria-label={tr(T.title, locale)} />
 
       {phase === 'play' && state ? (
         <>

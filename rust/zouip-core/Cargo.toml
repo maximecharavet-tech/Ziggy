@@ -1,0 +1,31 @@
+[package]
+name = "zouip-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Ziggy Zouip!: rules, crowd physics, culling and instance matrices of the saucer game, compiled to WebAssembly."
+license = "MIT"
+publish = false
+
+# Standalone crate (not part of another workspace).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.129"
+
+# Tuned for speed: the step and the matrices run every frame.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Whole flights are played in the tests: keep them fast, with checks on.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
