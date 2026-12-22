@@ -55,6 +55,8 @@ export interface Item {
   pz: number;
   /** > 0: too big, it wobbles (seconds left). */
   wobble: number;
+  /** 0–1: how strongly a beam is pulling it (it leans and stretches). */
+  pull: number;
   /** Order in which it left (the fountain plays it back). */
   order: number;
 }
@@ -66,6 +68,9 @@ export interface Saucer {
   vz: number;
   /** Squash after a lift, 0–1 (drawing). */
   bump: number;
+  /** Place at the previous step (smooth drawing between two steps). */
+  px: number;
+  pz: number;
 }
 
 export interface Bubble {
@@ -128,7 +133,7 @@ export function populate(world: ZouipWorld, seed: number): Item[] {
   const put = (type: ItemType, x: number, z: number) => {
     const size = SIZE[type.cls] * (type.cls === 7 ? 1 : 0.9 + r() * 0.2);
     if (type.cls < 7 && !free(x, z, size)) return false;
-    items.push({ id: items.length, type, kind: world.items.indexOf(type), size, hx: x, hz: z, x, z, rot: r() * Math.PI * 2, state: 'idle', t: 0, by: 0, px: x, pz: z, wobble: 0, order: -1 });
+    items.push({ id: items.length, type, kind: world.items.indexOf(type), size, hx: x, hz: z, x, z, rot: r() * Math.PI * 2, state: 'idle', t: 0, by: 0, px: x, pz: z, wobble: 0, pull: 0, order: -1 });
     return true;
   };
   const spot = (cls: number): [number, number] => {
@@ -210,7 +215,7 @@ export class ZouipSim {
     this.r = rng(opts.seed + 101);
     this.items = populate(world, opts.seed);
     this.album = new Set(opts.album ?? []);
-    this.saucers = Array.from({ length: opts.players }, (_, i) => ({ x: opts.players === 2 ? (i ? 1.6 : -1.6) : 0, z: 1.5, vx: 0, vz: 0, bump: 0 }));
+    this.saucers = Array.from({ length: opts.players }, (_, i) => ({ x: opts.players === 2 ? (i ? 1.6 : -1.6) : 0, z: 1.5, vx: 0, vz: 0, bump: 0, px: opts.players === 2 ? (i ? 1.6 : -1.6) : 0, pz: 1.5 }));
   }
 
   /** Beam radius right now. */
@@ -250,6 +255,7 @@ export class ZouipSim {
 
   step(dt: number, inputs: readonly SaucerInput[]) {
     this.time += dt;
+    for (const s of this.saucers) [s.px, s.pz] = [s.x, s.z];
     if (this.phase === 'end') return;
     if (this.phase === 'finale') {
       this.finaleT += dt;
@@ -333,6 +339,7 @@ export class ZouipSim {
     const rush = Math.min(1.5, calm * 0.6) * this.speed;
     for (const it of this.items) {
       if (it.state !== 'idle') continue;
+      if (it.pull > 0) it.pull = Math.max(0, it.pull - dt * 3);
       if (it.wobble > 0) it.wobble = Math.max(0, it.wobble - dt);
       for (let i = 0; i < this.saucers.length; i++) {
         const s = this.saucers[i];
@@ -347,6 +354,7 @@ export class ZouipSim {
           // Just outside the light: it slides in.
           if (d < R * reach) {
             const pull = Math.min(d, Math.max((1 - (d - R) / (R * (reach - 1))) * R * 2.2, rush) * dt);
+            it.pull = Math.min(1, it.pull + dt * 9);
             it.x += (dx / d) * pull;
             it.z += (dz / d) * pull;
           }

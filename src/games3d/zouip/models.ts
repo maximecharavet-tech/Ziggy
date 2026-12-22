@@ -1,8 +1,11 @@
 import * as THREE from 'three';
-import { glowMat } from '../kit/look';
-import { Kit, makeProp, mergeModel } from '../kart/props';
+import { glowMat, glowTex } from '../kit/look';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { Kit as BaseKit, makeProp, mergeModel } from '../kart/props';
 import type { PropId } from '../kart/logic';
 import type { Paint, WorldId, ZouipWorld } from './catalog';
+import type { Pond } from './fx';
 
 /**
  * The things of the five worlds, low-poly and built in code (many come from
@@ -10,6 +13,18 @@ import type { Paint, WorldId, ZouipWorld } from './catalog';
  * geometry, one unit tall, standing on y = 0, so hundreds of them are drawn
  * with one InstancedMesh per type.
  */
+
+/** The toy box of the kart, with soft rounded edges: everything looks like a real vinyl toy. */
+class Kit extends BaseKit {
+  override box(w: number, h: number, d: number, color: string, p: [number, number, number], r: [number, number, number] = [0, 0, 0]) {
+    const m = Math.min(w, h, d);
+    if (m < 0.1) return super.box(w, h, d, color, p, r);
+    return this.add(new RoundedBoxGeometry(w, h, d, 2, Math.min(0.09, m * 0.22)), color, p, 1, r);
+  }
+  override ball(r: number, color: string, p: [number, number, number], s: number | [number, number, number] = 1, rot: [number, number, number] = [0, 0, 0], seg = 18) {
+    return super.ball(r, color, p, s, rot, seg);
+  }
+}
 
 const TAU = Math.PI * 2;
 const ring = (n: number, f: (a: number, i: number) => void) => {
@@ -69,12 +84,13 @@ const BUILD: Record<string, (k: Kit) => void> = {
   },
   barn(k) {
     k.box(1.2, 0.8, 1, '#e2504a', [0, 0.4, 0]);
-    k.add(new THREE.CylinderGeometry(0.6, 0.6, 0.98, 3).rotateX(Math.PI / 2), '#e2504a', [0, 0.98, 0], [1.12, 0.72, 1]).rotation.z = 0;
-    for (const s of [-1, 1]) k.box(0.86, 0.09, 1.14, '#7a4a35', [s * 0.33, 1.08, 0], [0, 0, -s * 0.84]);
+    const gable = new THREE.Shape([new THREE.Vector2(-0.58, 0), new THREE.Vector2(0.58, 0), new THREE.Vector2(0, 0.6)]);
+    k.add(new THREE.ExtrudeGeometry(gable, { depth: 0.98, bevelEnabled: false }).translate(0, 0, -0.49), '#e2504a', [0, 0.78, 0]);
+    for (const s of [-1, 1]) k.box(0.92, 0.1, 1.16, '#7a4a35', [s * 0.33, 1.13, 0], [0, 0, -s * 0.8]);
     k.box(0.52, 0.56, 0.05, '#fff3e0', [0, 0.28, 0.5]);
     k.box(0.42, 0.48, 0.07, '#c43f3a', [0, 0.25, 0.5]);
     for (const r of [0.8, -0.8]) k.box(0.05, 0.6, 0.09, '#fff3e0', [0, 0.26, 0.5], [0, 0, r]);
-    k.ball(0.12, '#ffe066', [0, 0.95, 0.5], [1, 1, 0.3]);
+    k.ball(0.11, '#ffe066', [0, 1.0, 0.5], [1, 1, 0.3]);
   },
   mill(k) {
     k.cyl(0.24, 0.36, 0.95, '#fff6e6', [0, 0.48, 0], [0, 0, 0], 10);
@@ -507,7 +523,7 @@ export function itemGeometry(model: string, golden = false): THREE.BufferGeometr
  * The same thing seen from far away: corners are snapped to a coarse grid and
  * the triangles that collapse are dropped (3 to 6 times fewer).
  */
-export function farGeometry(src: THREE.BufferGeometry, cells = 9): THREE.BufferGeometry {
+export function farGeometry(src: THREE.BufferGeometry, cells = 12): THREE.BufferGeometry {
   const p = src.getAttribute('position');
   const c = src.getAttribute('color');
   const pos: number[] = [];
@@ -525,8 +541,11 @@ export function farGeometry(src: THREE.BufferGeometry, cells = 9): THREE.BufferG
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  return g;
+  // Shared corners: smooth, and lighter to draw.
+  const merged = mergeVertices(g, 1e-3);
+  g.dispose();
+  merged.computeVertexNormals();
+  return merged;
 }
 
 export interface SaucerModel {
@@ -536,57 +555,147 @@ export interface SaucerModel {
   seat: THREE.Group;
   lights: THREE.Mesh[];
   rim: THREE.Object3D;
+  /** Soft light around the lamps (its size follows the saucer). */
+  halo: THREE.Points;
 }
 
-/** Ziggy's saucer, 2 units wide: a round hull, a big rim with lamps, a glass dome with a seat. */
-export function makeSaucer(paint: Paint, opts: { dome?: boolean } = {}): SaucerModel {
+/** Ziggy's saucer, 2 units wide: a curved varnished hull, a cockpit with its dashboard, chasing lamps. */
+export function makeSaucer(paint: Paint, glow = 1): SaucerModel {
   const k = new Kit();
   const body = new THREE.Group();
-  k.add(new THREE.SphereGeometry(1, 26, 10, 0, TAU, 0, Math.PI / 2), paint.hull, [0, 0.12, 0], [0.86, 0.34, 0.86]);
-  k.add(new THREE.SphereGeometry(1, 26, 8, 0, TAU, Math.PI / 2, Math.PI / 2), paint.hull, [0, 0.06, 0], [0.86, 0.26, 0.86]);
-  k.torus(0.9, 0.12, paint.rim, [0, 0.08, 0], [Math.PI / 2, 0, 0], TAU, 32).scale.set(1, 1, 0.75);
-  k.torus(0.47, 0.05, paint.rim, [0, 0.4, 0], [Math.PI / 2, 0, 0], TAU, 24);
-  k.cyl(0.36, 0.26, 0.12, '#fff6e6', [0, -0.22, 0], [0, 0, 0], 18);
+  const lathe = (pts: [number, number][], color: string) => k.add(new THREE.LatheGeometry(new THREE.SplineCurve(pts.map(([x, y]) => new THREE.Vector2(x, y))).getPoints(18), 56), color);
+  lathe([[0.9, 0.1], [0.84, 0.19], [0.7, 0.29], [0.58, 0.36], [0.54, 0.4]], paint.hull);
+  lathe([[0.24, -0.27], [0.42, -0.23], [0.66, -0.13], [0.88, 0.0], [0.92, 0.06]], paint.hull);
+  k.torus(0.92, 0.115, paint.rim, [0, 0.07, 0], [Math.PI / 2, 0, 0], TAU, 64).scale.set(1, 1, 0.8);
+  k.torus(0.73, 0.012, paint.rim, [0, 0.275, 0], [Math.PI / 2, 0, 0], TAU, 48);
+  k.torus(0.54, 0.055, paint.rim, [0, 0.41, 0], [Math.PI / 2, 0, 0], TAU, 48);
+  // The cockpit, padded, and what is under the hull.
+  k.cyl(0.53, 0.5, 0.05, '#3a2f6b', [0, 0.35, 0], [0, 0, 0], 32);
+  k.cyl(0.32, 0.24, 0.1, '#fff6e6', [0, -0.29, 0], [0, 0, 0], 28);
+  k.torus(0.3, 0.035, paint.rim, [0, -0.33, 0], [Math.PI / 2, 0, 0], TAU, 32);
+  // Portholes and little rivets all around.
+  ring(8, (a) => {
+    if (Math.abs(Math.sin(a + 0.2) - 1) < 0.1) return;
+    const [c, q] = [Math.cos(a + 0.2), Math.sin(a + 0.2)];
+    k.ball(0.085, '#ffffff', [c * 0.775, 0.2, q * 0.775], [1, 0.75, 1]);
+    k.ball(0.07, '#6fd3ff', [c * 0.8, 0.21, q * 0.8], [1, 0.75, 1]);
+  });
+  ring(20, (a) => k.ball(0.018, '#ffffff', [Math.cos(a) * 0.62, 0.345, Math.sin(a) * 0.62], 1, [0, 0, 0], 8));
+  // A star badge on the front.
+  const star = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 ? 0.065 : 0.135;
+    const a = (i / 10) * TAU + Math.PI / 2;
+    if (i) star.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    else star.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+  }
+  k.add(new THREE.ExtrudeGeometry(star, { depth: 0.03, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.015, bevelSegments: 2 }), paint.lights[0] === '#ffffff' ? '#ffb02e' : paint.lights[0], [0, 0.23, 0.72], 1, [-0.82, 0, 0]);
+  // Dashboard: two levers and three buttons in front of the pilot.
+  k.box(0.52, 0.1, 0.16, '#fff6e6', [0, 0.45, 0.42], [-0.35, 0, 0]);
   for (const s of [-1, 1]) {
-    k.tube([[s * 0.42, 0.36, -0.36], [s * 0.6, 0.66, -0.5], [s * 0.66, 0.82, -0.54]], 0.025, paint.rim, 8);
-    k.ball(0.07, paint.lights[0], [s * 0.67, 0.86, -0.55]);
+    k.cyl(0.018, 0.022, 0.18, '#8a84ad', [s * 0.3, 0.52, 0.36], [0.3, 0, -s * 0.2]);
+    k.ball(0.052, s < 0 ? '#ff5a7a' : '#ffd23f', [s * 0.32, 0.62, 0.39]);
+    // Antennas at the back.
+    k.tube([[s * 0.6, 0.32, -0.42], [s * 0.76, 0.62, -0.56], [s * 0.84, 0.86, -0.58]], 0.024, paint.rim, 12);
   }
   body.add(mergeModel(k.g));
+
   const lights: THREE.Mesh[] = [];
   const rim = new THREE.Group();
-  const lamp = new THREE.SphereGeometry(0.075, 10, 8);
+  const lamp = new THREE.SphereGeometry(0.078, 14, 10);
   ring(10, (a, i) => {
-    const m = new THREE.Mesh(lamp, glowMat(paint.lights[i % paint.lights.length], 1.25));
-    m.position.set(Math.cos(a) * 1.0, 0.1, Math.sin(a) * 1.0);
+    const m = new THREE.Mesh(lamp, glowMat(paint.lights[i % paint.lights.length], 1.4 * glow));
+    m.position.set(Math.cos(a) * 1.02, 0.09, Math.sin(a) * 1.02);
     lights.push(m);
     rim.add(m);
   });
-  body.add(rim);
-  const seat = new THREE.Group();
-  seat.position.set(0, 0.13, 0.02);
-  body.add(seat);
-  if (opts.dome !== false) {
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.62, 24, 12, 0, TAU, 0, Math.PI / 1.75),
-      new THREE.MeshLambertMaterial({ color: '#dff6ff', transparent: true, opacity: 0.13, depthWrite: false, emissive: '#bfeaff', emissiveIntensity: 0.3 })
-    );
-    dome.position.y = 0.52;
-    dome.scale.set(0.95, 1.05, 0.95);
-    dome.renderOrder = 4;
-    body.add(dome);
+  for (const s of [-1, 1]) {
+    const m = new THREE.Mesh(lamp, glowMat(paint.lights[0], 1.4 * glow));
+    m.position.set(s * 0.85, 0.9, -0.58);
+    body.add(m);
   }
+  const hatch = new THREE.Mesh(new THREE.CircleGeometry(0.28, 28).rotateX(Math.PI / 2), glowMat(paint.beam, 1.4 * glow));
+  hatch.position.y = -0.345;
+  body.add(rim, hatch);
+  const at: number[] = [];
+  const tint: number[] = [];
+  const c = new THREE.Color();
+  const spot = (x: number, y: number, z: number, color: string) => {
+    at.push(x, y, z);
+    c.set(color);
+    tint.push(c.r, c.g, c.b);
+  };
+  ring(10, (a, i) => spot(Math.cos(a) * 1.04, 0.09, Math.sin(a) * 1.04, paint.lights[i % paint.lights.length]));
+  const hg = new THREE.BufferGeometry();
+  hg.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  hg.setAttribute('color', new THREE.Float32BufferAttribute(tint, 3));
+  const halo = new THREE.Points(hg, new THREE.PointsMaterial({ map: glowTex(), vertexColors: true, size: 0.6, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
+  halo.renderOrder = 6;
+  rim.add(halo);
+  const seat = new THREE.Group();
+  seat.position.set(0, 0.3, -0.02);
+  body.add(seat);
   const root = new THREE.Group();
   root.add(body);
-  return { root, body, seat, lights, rim };
+  return { root, body, seat, lights, rim, halo };
+}
+
+/** The floating island: a soft lip, layers of earth, and a rocky point underneath (vertex colours). */
+export function makeIsland(world: ZouipWorld, radius: number, r: () => number): THREE.BufferGeometry {
+  const under: Record<WorldId, [string, string, string]> = {
+    jardin: ['#b98352', '#9a6a45', '#7d5a48'],
+    ville: ['#c9a57c', '#a98467', '#806a63'],
+    plage: ['#efc987', '#dba96a', '#b98456'],
+    neige: ['#bcd8f7', '#8fb4e6', '#7391cc'],
+    espace: ['#5a45ad', '#43328c', '#2e2168'],
+  };
+  const rows: [number, number, string][] = [
+    [1, 0.02, world.ground[0]], [1.018, -0.5, world.ground[0]], [1.02, -1.4, world.ground[1]], [1.0, -2.6, world.ground[1]], [0.985, -2.9, under[world.id][0]],
+    [0.96, -6, under[world.id][0]], [0.9, -9, under[world.id][1]], [0.78, -15, under[world.id][1]], [0.56, -24, under[world.id][2]], [0.3, -34, under[world.id][2]], [0.02, -42, under[world.id][2]],
+  ];
+  const n = 96;
+  const bump = Array.from({ length: 7 }, () => [2 + Math.floor(r() * 14), r() * 6, 0.35 + r()]);
+  const pos: number[] = [];
+  const col: number[] = [];
+  const idx: number[] = [];
+  const c = new THREE.Color();
+  rows.forEach(([k, y, color], j) => {
+    c.set(color);
+    for (let i = 0; i <= n; i++) {
+      const a = (i / n) * TAU;
+      const w = bump.reduce((v, [f, ph, amp]) => v + Math.sin(a * f + ph + j * 0.35) * amp, 0) * Math.min(1, j / 5) * 0.9;
+      const lip = j === 3 ? Math.sin(a * 60) * 0.5 : 0;
+      pos.push(Math.cos(a) * (radius * k + w), y + lip + w * 0.3, Math.sin(a) * (radius * k + w));
+      const v = 0.93 + 0.14 * Math.sin(a * 23 + j);
+      col.push(c.r * v, c.g * v, c.b * v);
+      if (j && i < n) {
+        const q = j * (n + 1) + i;
+        idx.push(q - n - 1, q - n, q, q - n, q + 1, q);
+      }
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
 }
 
 /** Flat colours on the ground (paths, ponds, streets…), one merged mesh. */
-export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => number): THREE.Group {
+export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => number): { group: THREE.Group; ponds: Pond[] } {
   const k = new Kit();
   let y = 0.004;
+  const ponds: Pond[] = [];
+  /** Water with its bank; the water itself is a living material (`makeWater`). */
+  const pond = (x: number, z: number, rad: number, bank: string) => {
+    y += 0.0007;
+    k.add(new THREE.CircleGeometry(rad * 1.16, 40).rotateX(-Math.PI / 2), bank, [x, y, z], [1, 1, 0.78]);
+    ponds.push({ x, z, rx: rad, rz: rad * 0.78 });
+  };
   const patch = (x: number, z: number, rad: number, color: string, sz = 0.6 + r() * 0.4) => {
     y += 0.0007;
-    k.add(new THREE.CircleGeometry(rad, 18).rotateX(-Math.PI / 2), color, [x, y, z], [1, 1, sz], [0, r() * 3, 0]);
+    k.add(new THREE.CircleGeometry(rad, 30).rotateX(-Math.PI / 2), color, [x, y, z], [1, 1, sz], [0, r() * 3, 0]);
   };
   const strip = (x: number, z: number, w: number, d: number, color: string, rot = 0) => {
     y += 0.0007;
@@ -615,9 +724,7 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
     }
     for (let i = 0; i < 4; i++) {
       const [x, z] = spot(18, 58);
-      patch(x, z, 6.4, '#d9f3a8', 0.75);
-      patch(x, z, 5.6, '#5cc8f2', 0.75);
-      patch(x - 1, z - 0.6, 3.4, '#8adcf8', 0.7);
+      pond(x, z, 6, '#d9f3a8');
     }
     for (let i = 0; i < 6; i++) {
       const [x, z] = spot(12, 60);
@@ -646,9 +753,7 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
     // A lagoon, wet sand and towels.
     for (let i = 0; i < 3; i++) {
       const [x, z] = spot(26, 52);
-      patch(x, z, 11, '#e6c07a', 0.8);
-      patch(x, z, 10, '#5fd8e0', 0.8);
-      patch(x, z, 7, '#36c0dc', 0.8);
+      pond(x, z, 10, '#e6c07a');
     }
     for (let i = 0; i < 26; i++) {
       const [x, z] = spot(6, 66);
@@ -660,9 +765,7 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
   } else if (world.id === 'neige') {
     for (let i = 0; i < 4; i++) {
       const [x, z] = spot(20, 55);
-      patch(x, z, 8, '#ffffff', 0.8);
-      patch(x, z, 7.2, '#a9dcff', 0.8);
-      patch(x - 1, z, 4, '#c6e9ff', 0.6);
+      pond(x, z, 7.4, '#ffffff');
     }
     for (let i = 0; i < 70; i++) {
       const t = i / 70;
@@ -678,7 +781,7 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
       patch(x, z + q * 0.12, q * 0.72, '#2f2368', 0.9);
     }
   }
-  return mergeModel(k.g);
+  return { group: mergeModel(k.g), ponds };
 }
 
 /** Tiny untouchable things that make the ground feel alive: grass, pebbles, ripples… One geometry, drawn many times. */
@@ -686,7 +789,7 @@ export function makeTuft(world: WorldId): THREE.BufferGeometry {
   const k = new Kit();
   switch (world) {
     case 'jardin':
-      for (const [x, z, h, rz] of [[0, 0, 0.5, 0], [0.12, 0.05, 0.38, -0.35], [-0.12, 0.03, 0.4, 0.35], [0.03, -0.1, 0.34, 0.1]] as const) k.cone(0.055, h, '#4fb63a', [x, h / 2, z], [0, 0, rz], 4);
+      for (const [x, z, h, rz, c] of [[0, 0, 0.5, 0, '#5cc542'], [0.12, 0.05, 0.38, -0.35, '#4fb63a'], [-0.12, 0.03, 0.4, 0.35, '#6fd552'], [0.03, -0.1, 0.34, 0.1, '#4fb63a'], [-0.05, 0.1, 0.3, -0.15, '#6fd552']] as const) k.cone(0.05, h, c, [x, h / 2, z], [0, 0, rz], 4);
       break;
     case 'ville':
       // Flat little paving stones: nothing that looks like it could be lifted.

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PAINTS, WORLDS } from './catalog';
 import { rng } from '../kit/rng';
-import { farGeometry, itemGeometry, makeGroundDecor, makeSaucer, makeTuft } from './models';
+import { farGeometry, itemGeometry, makeGroundDecor, makeIsland, makeSaucer, makeTuft } from './models';
 import { addToAlbum, makeZouipStore } from './save';
 import { MemoryStorage } from '../engine/save';
 
@@ -21,15 +21,16 @@ describe('Zouip models', () => {
       expect(g.getAttribute('color'), t.id).toBeTruthy();
       expect(Math.abs(b.min.y), t.id).toBeLessThan(0.01);
       expect(b.max.y, t.id).toBeLessThanOrEqual(1.001);
-      expect(tris, t.id).toBeLessThan(7100);
-      const far = farGeometry(g).getAttribute('position').count / 3;
+      expect(tris, t.id).toBeLessThan(12000);
+      const far = farGeometry(g).index!.count / 3;
       expect(far, `${t.id} far`).toBeGreaterThan(10);
-      expect(far, `${t.id} far`).toBeLessThan(1300);
+      expect(far, `${t.id} far`).toBeLessThan(2600);
     }
   });
   it('grounds, tufts and saucers build', () => {
     for (const w of WORLDS) {
-      expect(makeGroundDecor(w, 78, rng(1)).children).toHaveLength(1);
+      expect(makeGroundDecor(w, 78, rng(1)).group.children).toHaveLength(1);
+      expect(makeIsland(w, 83, rng(1)).getAttribute('color')).toBeTruthy();
       expect(makeTuft(w.id).getAttribute('position').count).toBeGreaterThan(0);
     }
     for (const p of PAINTS) expect(makeSaucer(p).lights).toHaveLength(10);

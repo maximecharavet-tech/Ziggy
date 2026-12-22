@@ -19,6 +19,7 @@ import { tr, type L } from '@/lib/i18n-text';
 import { SayButton } from '@/components/arcade/read-aloud';
 import { MagicMoments, MomentChips } from '@/components/world/MagicMoments';
 import { MascotCutout } from '@/components/ziggy/Mascot';
+import { Ziggy3D } from '@/components/ziggy3d/Ziggy3D';
 import { useTvStepFocus } from './tv-step-focus';
 
 const T = {
@@ -111,6 +112,7 @@ export function ZouipPlayer() {
   const [players, setPlayers] = useState<1 | 2>(1);
   const [state, setState] = useState<ZouipState | null>(null);
   const [toast, setToast] = useState<{ text: string; id: number; big?: boolean } | null>(null);
+  const [combo, setCombo] = useState<{ n: number; id: number } | null>(null);
   const [found, setFound] = useState<string[]>([]);
   const [outcome, setOutcome] = useState<RoundOutcome | null>(null);
   const [music, setMusic] = useState(true);
@@ -167,7 +169,7 @@ export function ZouipPlayer() {
               pop(`${type.emoji} ${cap(tr(type.one, locale))}`);
               say([`${cap(tr(type.one, locale))}${locale === 'fr' ? ' ' : ''}!`], false);
             }
-          } else if (e.combo > 0 && e.combo % 10 === 0) pop(`Zouip × ${e.combo} !`);
+          } else if (e.combo > 0 && e.combo % 10 === 0) setCombo({ n: e.combo, id: Date.now() });
           break;
         }
         case 'toobig':
@@ -221,6 +223,7 @@ export function ZouipPlayer() {
     setOutcome(null);
     setState(null);
     setToast(null);
+    setCombo(null);
     const m = getMemory();
     const band = (BANDS.includes(m.age as Band) ? m.age : 'middle') as Band;
     const skill = SKILL_BY_BAND[band];
@@ -287,6 +290,12 @@ export function ZouipPlayer() {
 
   // TV remote: each step puts the focus on its main button.
   useTvStepFocus(album ? 'album' : `${phase}-${Boolean(state?.paused)}`, root);
+
+  useEffect(() => {
+    if (!combo) return;
+    const t = setTimeout(() => setCombo(null), 1100);
+    return () => clearTimeout(t);
+  }, [combo]);
 
   const togglePause = () => {
     const p = !state?.paused;
@@ -392,6 +401,37 @@ export function ZouipPlayer() {
             </AnimatePresence>
           </div>
 
+          {/* Mega-Zouip: lines of speed around the screen. */}
+          {state.mega && !reduce ? (
+            <motion.div
+              aria-hidden="true"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 0.55, rotate: 40 }}
+              transition={{ opacity: { duration: 0.25 }, rotate: { duration: 4, ease: 'linear' } }}
+              className="pointer-events-none absolute -inset-[45%]"
+              style={{
+                background: 'repeating-conic-gradient(rgba(255,255,255,.95) 0deg 1.1deg, transparent 1.1deg 9deg, rgba(255,236,150,.9) 9deg 9.7deg, transparent 9.7deg 15deg)',
+                maskImage: 'radial-gradient(closest-side, transparent 46%, #000 78%)',
+                WebkitMaskImage: 'radial-gradient(closest-side, transparent 46%, #000 78%)',
+              }}
+            />
+          ) : null}
+          <AnimatePresence>
+            {combo && flying ? (
+              <motion.p
+                key={combo.id}
+                aria-hidden="true"
+                initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.2, rotate: -16 }}
+                animate={{ opacity: 1, scale: 1, rotate: -7 }}
+                exit={{ opacity: 0, scale: reduce ? 1 : 1.5 }}
+                transition={{ type: 'spring', stiffness: 520, damping: 15 }}
+                className="pointer-events-none absolute inset-x-0 bottom-[27%] text-center font-display text-5xl font-bold sm:text-7xl"
+                style={{ color: '#ffd23f', WebkitTextStroke: '10px #5b2fb8', paintOrder: 'stroke fill', filter: 'drop-shadow(0 6px 0 #1c2f66)' }}
+              >
+                ZOUIP ×{combo.n}
+              </motion.p>
+            ) : null}
+          </AnimatePresence>
           <AnimatePresence>
             {toast ? (
               <motion.p
@@ -443,11 +483,11 @@ export function ZouipPlayer() {
       ) : null}
 
       {phase === 'result' && outcome ? (
-        <div className="absolute inset-0 flex items-end justify-center overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6" data-tv-scope="">
+        <div className="absolute inset-0 flex items-end justify-center overflow-y-auto p-3 landscape:justify-end lg:items-center pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6" data-tv-scope="">
           <motion.div
             initial={reduce ? { opacity: 0 } : { opacity: 0, y: 40 }}
             animate={{ opacity: 1, y: 0 }}
-            className="mt-auto w-full max-w-lg rounded-[2rem] bg-white/95 p-4 text-center shadow-[0_20px_60px_rgba(40,40,120,.35)] ring-2 ring-white sm:p-6"
+            className="mt-auto w-full max-w-lg rounded-[2rem] bg-white/95 p-4 landscape:max-w-md lg:mt-0 text-center shadow-[0_20px_60px_rgba(40,40,120,.35)] ring-2 ring-white sm:p-6"
           >
             <h2 className="font-display text-2xl font-bold sm:text-3xl">🛸 {tr(T.end, locale)}</h2>
             <p className="mt-1 text-4xl" aria-label={`${outcome.stars} ⭐`}>
@@ -497,11 +537,23 @@ export function ZouipPlayer() {
 
       {phase === 'intro' || phase === 'loading' ? (
         <div className="absolute inset-0 overflow-y-auto bg-gradient-to-b from-[#4aa8ff] via-[#a9dcff] to-[#e6ffd9]">
-          <div className="mx-auto flex min-h-full max-w-4xl flex-col items-center justify-center gap-4 p-4 py-6 text-center">
-            <motion.div className="relative" animate={reduce ? undefined : { y: [0, -10, 0], rotate: [-3, 3, -3] }} transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }} aria-hidden="true">
-              <MascotCutout pose="wave" width={104} glow={false} className="relative z-0 mx-auto" />
-              <span className="relative z-10 -mt-7 block text-8xl leading-none">🛸</span>
-            </motion.div>
+          <div className="mx-auto flex min-h-full max-w-4xl flex-col items-center justify-center gap-3 p-4 py-4 text-center">
+            {/* The real Ziggy in 3D, alive: he waves, blinks and follows the finger. */}
+            <div className="relative h-44 w-72 sm:h-52 sm:w-80" aria-hidden="true">
+              <span className="absolute inset-x-4 bottom-2 h-10 rounded-[50%] bg-[#1c2f66]/20 blur-md" />
+              <Ziggy3D className="mx-auto h-full w-52" idle="wave" mood="excited" framing="full" fallback="wave" priorityFallback />
+              {['⭐', '🍓', '🐮', '🏠'].map((e, i) => (
+                <motion.span
+                  key={e}
+                  className="absolute text-4xl drop-shadow-md sm:text-5xl"
+                  style={{ left: `${[2, 80, 0, 84][i]}%`, top: `${[8, 2, 58, 56][i]}%` }}
+                  animate={reduce ? undefined : { y: [0, -14, 0], rotate: [-10, 10, -10] }}
+                  transition={{ duration: 2.6 + i * 0.4, repeat: Infinity, ease: 'easeInOut', delay: i * 0.3 }}
+                >
+                  {e}
+                </motion.span>
+              ))}
+            </div>
             <h1 className="font-display text-5xl font-bold text-[#1c2f66] sm:text-6xl">{tr(T.title, locale)}</h1>
             <div className="flex max-w-xl items-center gap-3">
               <p className="text-base font-semibold text-[#23386f] sm:text-lg">{tr(T.teaser, locale)}</p>
