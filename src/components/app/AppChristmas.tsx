@@ -10,6 +10,8 @@ import { Snow } from '@/components/santa/Snow';
 import { ArtSlot } from '@/components/santa/landing/ArtSlot';
 import { useAwake, usePointerDepth, useTilt } from '@/components/create/fx/Parallax';
 import { santaArt } from '@/data/santa/art';
+import { isChristmasDone } from '@/lib/santa/moment';
+import { useSantaMoment } from '@/lib/santa/use-moment';
 import { useReducedMotion } from '@/lib/use-reduced-motion';
 
 /** Christmas is shown in the app until Epiphany. */
@@ -18,6 +20,9 @@ export const CHRISTMAS_END = Date.parse('2027-01-07T00:00:00+01:00');
 const T = {
   title: { fr: 'C’est bientôt Noël\u00A0!', en: 'Christmas is coming\u00A0!' },
   text: { fr: 'Le Père Noël, ses lutins farceurs et leur atelier t’attendent.', en: 'Santa, his prankster elves and their workshop are waiting for you.' },
+  dayTitle: { fr: 'Joyeux Noël\u00A0!', en: 'Merry Christmas\u00A0!' },
+  afterTitle: { fr: 'Le Père Noël est rentré\u00A0!', en: 'Santa is back home\u00A0!' },
+  afterText: { fr: 'Raconte-lui ton Noël. Les lutins farceurs t’attendent aussi pour jouer.', en: 'Tell him about your Christmas. The prankster elves are waiting to play too.' },
 } satisfies Record<string, L>;
 
 const DOORS: { href: '/pere-noel' | '/lutins' | '/lutins/jeux'; art: string; label: L }[] = [
@@ -31,10 +36,11 @@ export function AppChristmas() {
   const locale = useLocale();
   const reduced = useReducedMotion();
   const [on, setOn] = useState(false);
+  const moment = useSantaMoment();
   useEffect(() => setOn(Date.now() < CHRISTMAS_END), []);
   if (!on) return null;
-  const title = tr(T.title, locale);
-  const text = tr(T.text, locale);
+  const title = tr(moment === 'day' ? T.dayTitle : moment === 'after' ? T.afterTitle : T.title, locale);
+  const text = tr(isChristmasDone(moment) ? T.afterText : T.text, locale);
   return (
     <section
       aria-labelledby="app-noel"

@@ -13,7 +13,7 @@ describe("Santa's recorded voice", () => {
 
   it('covers the calls, the message, gifts, proud moments, ages and Advent', () => {
     for (const p of ['line:', 'gift:', 'proud:', 'age:', 'advent:']) expect(keys.some((k) => k.startsWith(p))).toBe(true);
-    expect(keys.filter((k) => k.startsWith('advent:'))).toHaveLength(24);
+    expect(keys.filter((k) => k.startsWith('advent:'))).toHaveLength(25);
     expect(new Set(keys).size).toBe(keys.length);
   });
 

@@ -2,6 +2,7 @@ import 'server-only';
 import { localShield, shield } from '@/lib/safety/child-shield';
 import { giftById } from '@/data/santa/gifts';
 import { cleanName } from './name';
+import { isChristmasDone, santaMoment } from './moment';
 import { PLACEHOLDER, redactPersonal } from '@/lib/privacy/personal';
 
 /**
@@ -25,7 +26,15 @@ export type SantaAiResult = { ok: true; text: string } | { ok: false; line: 'ai.
 const MAX_INPUT = 300;
 const MAX_REPLY = 260;
 
-export function santaSystemPrompt(input: Pick<SantaAiInput, 'locale' | 'age' | 'wishes'>): string {
+export function santaSystemPrompt(input: Pick<SantaAiInput, 'locale' | 'age' | 'wishes'>, now: Date = new Date()): string {
+  const moment = santaMoment(now);
+  const when = {
+    before: 'Christmas has not come yet: the elves are still getting ready.',
+    eve: 'It is Christmas Eve: the sleigh is almost ready, and you only come when children are asleep.',
+    day: 'It is Christmas Day: your journey is over and you are back home, resting.',
+    after: 'Christmas is over: you are back home at the North Pole, resting with the reindeer until next Christmas.',
+  }[moment];
+  const done = isChristmasDone(moment);
   const age = Math.min(12, Math.max(2, Math.round(input.age) || 6));
   const wishes = input.wishes
     .map((id) => giftById(id)?.say[input.locale])
@@ -37,7 +46,10 @@ export function santaSystemPrompt(input: Pick<SantaAiInput, 'locale' | 'age' | '
     `You are the voice of Santa Claus in a children's app called Ziggy, talking on a video call with a ${age}-year-old child. A parent is nearby.`,
     `You are not told the child's name and must never ask for it: call the child "${input.locale === 'fr' ? 'mon petit lutin' : 'my little elf'}" or simply "${input.locale === 'fr' ? 'toi' : 'you'}". Words in parentheses such as ${PLACEHOLDER[input.locale]} are personal details removed for privacy: never repeat or guess them.`,
     `Speak ${lang}. Answer in ONE or TWO short sentences (under 35 words), warm, jolly and playful, like a kind grandfather. A "Ho ho ho" now and then.`,
-    wishes ? `The child's letter asks for: ${wishes}. You may mention them, but never promise a specific gift ("I'll see what my elves can do").` : `You don't have the child's letter yet.`,
+    when,
+    done
+      ? 'Never ask which presents the child received and never compare: some children had few. Ask about lovely moments, people they love, games and stories.'
+      : wishes ? `The child's letter asks for: ${wishes}. You may mention them, but never promise a specific gift ("I'll see what my elves can do").` : `You don't have the child's letter yet.`,
     'Talk only about Christmas magic: the North Pole, elves, reindeer, the workshop, Mrs Claus, snow, cookies, kindness, the child\'s wishes, their day, games, animals, stories. Ask the child simple questions back.',
     'Never ask for or repeat personal information (surname, address, school, phone, email, photos, passwords) — if the child gives some, kindly say Santa does not need it and change the subject.',
     'Never talk about money, prices, buying, apps, ads, brands, other websites, religion, politics, news, violence, scary things, illness or death, romance, or adult topics. If asked, say gently that it is a question for a grown-up and come back to Christmas.',

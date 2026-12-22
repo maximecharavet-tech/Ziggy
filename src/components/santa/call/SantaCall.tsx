@@ -30,11 +30,14 @@ import {
 import {
   buildCall,
   callClips,
+  callKindsAt,
   LIVE_DISCLOSURE,
   seedFromId,
   type CallKind,
   type CallStep,
 } from "@/lib/santa/call-script";
+import { isChristmasDone, santaMoment } from "@/lib/santa/moment";
+import { useSantaMoment } from "@/lib/santa/use-moment";
 import { activeChild, santaStore, useSantaFamily } from "@/lib/santa/store";
 import { scheduleStore } from "@/lib/santa/schedule";
 import { useSantaPass } from "@/lib/santa/pass-client";
@@ -144,6 +147,17 @@ const CALLS: {
     from: "#5f3dc4",
     to: "#9775fa",
   },
+  {
+    kind: "merci",
+    emoji: "💌",
+    title: { fr: "L’appel d’après Noël", en: "The after-Christmas call" },
+    text: {
+      fr: "Le Père Noël est rentré chez lui. Raconte-lui ton plus joli moment !",
+      en: "Santa is back home. Tell him about your loveliest moment!",
+    },
+    from: "#1e7a2e",
+    to: "#37b24d",
+  },
 ];
 
 type Phase = "pick" | "ringing" | "call" | "ended";
@@ -172,6 +186,9 @@ function SantaCallInner({
   const child = activeChild(family);
   const pass = useSantaPass();
   const paid = pass.tier !== null;
+  // Christmas morning changes the calls: Santa is back home (null until the date is read on the device).
+  const moment = useSantaMoment();
+  const christmasDone = isChristmasDone(moment);
   const aiAllowed =
     pass.tier === "magique" && !!family.aiConsentAt && pass.aiSecondsLeft > 0;
   // The last visit to this page never finished starting (the browser tab
@@ -298,6 +315,7 @@ function SantaCallInner({
         ai: aiAllowed && aiKind !== null && k !== "message",
         seed: sched ? sched.seed : Date.now() % 997,
         scheduled: Boolean(sched),
+        done: isChristmasDone(santaMoment(new Date())),
       });
       void a.preload(callClips(steps.current), setLoaded);
     },
@@ -715,10 +733,11 @@ function SantaCallInner({
             </span>
           </motion.button>
 
-          <ul className="mt-6 grid gap-5 sm:grid-cols-3">
-            {CALLS.map((c, i) => {
-              const isPreview = !paid && c.kind === "liste";
-              const locked = !paid && c.kind !== "liste";
+          <ul className={christmasDone ? "mx-auto mt-6 grid max-w-3xl gap-5" : "mt-6 grid gap-5 sm:grid-cols-3"}>
+            {CALLS.filter((c) => callKindsAt(christmasDone).includes(c.kind)).map((c, i) => {
+              const starts = c.kind === "liste" || c.kind === "merci";
+              const isPreview = !paid && starts;
+              const locked = !paid && !starts;
               const title = tr(c.title, locale);
               return (
                 <li key={c.kind}>

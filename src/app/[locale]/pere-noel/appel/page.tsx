@@ -14,7 +14,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   };
 }
 
-const KINDS = ['liste', 'nouvelles', 'veille', 'message'] as const;
+const KINDS = ['liste', 'nouvelles', 'veille', 'merci', 'message'] as const;
 
 export default async function AppelPage({ params, searchParams }: { params: Promise<{ locale: string }>; searchParams: Promise<{ k?: string; ring?: string }> }) {
   const { locale } = await params;

@@ -84,3 +84,16 @@ Valid until 31 January 2027. Bought by a parent behind the grown-up gate.
   stay the table above.
 - Privacy note to add to the policy before release: the live call on Safari downloads the speech model from
   huggingface.co (no audio, no child data sent).
+
+## After Christmas (22 Dec 2026)
+- `src/lib/santa/moment.ts` (Paris calendar): `before` → `eve` (24 Dec, and the night until 6 a.m.) → `day` (25 Dec) →
+  `after` (until 31 January). Every seasonal text goes through it. Client components read the date with
+  `use-moment.ts` (`useNow`, `useSantaMoment`: null until mounted), never while rendering: the pages are built once and
+  served for weeks. The Advent page used to freeze the doors of the build day.
+- From Christmas morning on: one call, `merci` ("L'appel d'après Noël": Santa is back home, asks for the loveliest moment and
+  who the child wants to thank), an after-Christmas voice message, the letter becomes a thank-you (`src/data/santa/thanks.ts`:
+  moments, never presents to count — some children had few), a free 25th Advent door, all doors open in January. The live
+  AI persona knows the date too and never asks what the child received. The Christmas Eve call is no longer offered, and the
+  packs say so.
+- New lines `after.*` and `advent:25` recorded with santa-v2 (same recipe, checked by loudness, pitch and transcription).
+  New read-aloud sentences (titles of these screens) are not in Ziggy's baked voice bank yet: they use the server voice.

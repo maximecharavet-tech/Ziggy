@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHRISTMAS_EVE_CALL_AT,
+  defaultCallAt,
   RING_WINDOW_MS,
   dueCall,
   msToParisLocal,
@@ -25,6 +26,23 @@ describe('schedule', () => {
   it('free families can only schedule the voice message', () => {
     expect(schedulableKinds(null)).toEqual(['message']);
     expect(schedulableKinds('essentiel')).toContain('veille');
+  });
+
+  it('offers the calls that make sense on the chosen day', () => {
+    const jan = Date.parse('2027-01-03T17:00:00+01:00');
+    expect(schedulableKinds('essentiel', CHRISTMAS_EVE_CALL_AT)).toEqual(['veille', 'liste', 'nouvelles', 'message']);
+    expect(schedulableKinds('magique', jan)).toEqual(['merci', 'message']);
+    expect(schedulableKinds(null, jan)).toEqual(['message']);
+    const ctx = { now: jan - 60_000, tier: 'essentiel' as const, pending: 0 };
+    expect(validateSchedule({ kind: 'veille', at: jan }, ctx)).toBe('kind');
+    expect(validateSchedule({ kind: 'merci', at: jan }, ctx)).toBeNull();
+  });
+
+  it('first offers Christmas Eve, then a time still to come', () => {
+    expect(defaultCallAt(NOV)).toBe(CHRISTMAS_EVE_CALL_AT);
+    const late = Date.parse('2026-12-26T10:50:00+01:00');
+    expect(new Date(defaultCallAt(late)).toISOString()).toBe('2026-12-26T11:00:00.000Z');
+    expect(defaultCallAt(CHRISTMAS_EVE_CALL_AT)).toBeGreaterThan(CHRISTMAS_EVE_CALL_AT);
   });
 
   it('validates time, kind and count', () => {

@@ -8,9 +8,11 @@ import { useReducedMotion } from '@/lib/use-reduced-motion';
 import { useSantaFamily } from '@/lib/santa/store';
 import { useSantaPass } from '@/lib/santa/pass-client';
 import { buildCall, callClips, seedFromId, type CallKind } from '@/lib/santa/call-script';
+import { isChristmasDone, santaMoment } from '@/lib/santa/moment';
 import { precacheClips } from '@/lib/santa/precache';
 import {
   CHRISTMAS_EVE_CALL_AT,
+  defaultCallAt,
   msToParisLocal,
   parisLocalToMs,
   pendingCalls,
@@ -48,6 +50,11 @@ const T = {
     fr: 'Astuce : laissez une page de l’appli ouverte (ou ajoutez l’appli à l’écran d’accueil) et ajoutez le rappel au calendrier — le rappel ouvre directement l’appel.',
     en: 'Tip: keep a page of the app open (or add it to the home screen) and add the reminder to your calendar — the reminder opens the call directly.',
   },
+  introAfter: {
+    fr: 'Le Père Noël est rentré au Pôle Nord et prend des nouvelles. Choisissez le jour et l’heure : le téléphone sonnera en plein écran, comme un vrai appel. L’appel est préparé à l’avance sur cet appareil.',
+    en: 'Santa is back at the North Pole and calls to say hello. Pick the day and time: the phone rings full screen, like a real call. The call is prepared in advance on this device.',
+  },
+  freeOnlyAfter: { fr: 'Sans pack, seul « Le message du Père Noël » peut être programmé.', en: 'Without a pack, only “Santa’s message” can be scheduled.' },
   freeOnly: { fr: 'Sans pack, seul « Le message du Père Noël » peut être programmé. Le Pack Noël ouvre l’appel de la veille de Noël.', en: 'Without a pack, only “Santa’s message” can be scheduled. The Christmas Pack unlocks the Christmas Eve call.' },
   icsTitle: { fr: 'Le Père Noël appelle {name} 🎅', en: 'Santa is calling {name} 🎅' },
   icsDesc: { fr: 'Ouvrez l’appli du Père Noël de Ziggy : le téléphone va sonner.', en: 'Open Ziggy’s Santa app: the phone is about to ring.' },
@@ -55,6 +62,7 @@ const T = {
 
 const KIND_NAMES: Record<CallKind, L> = {
   veille: { fr: '🌙 L’appel de la veille de Noël', en: '🌙 The Christmas Eve call' },
+  merci: { fr: '💌 L’appel d’après Noël', en: '💌 The after-Christmas call' },
   liste: { fr: '📜 L’appel de ma liste', en: '📜 My wish-list call' },
   nouvelles: { fr: '🦌 Les nouvelles du Pôle Nord', en: '🦌 News from the North Pole' },
   message: { fr: '🎧 Le message du Père Noël', en: '🎧 Santa’s message' },
@@ -89,7 +97,7 @@ export function prepareScheduledCall(c: ScheduledCall, locale: 'fr' | 'en', onPr
 async function prepareOnce(c: ScheduledCall, locale: 'fr' | 'en', onProgress?: (p: number) => void): Promise<boolean> {
   const child = (await import('@/lib/santa/store')).santaStore.get().children.find((ch) => ch.id === c.childId);
   if (!child) return false;
-  const keys = callClips(buildCall(c.kind, child, { scheduled: true, seed: seedFromId(c.id) }));
+  const keys = callClips(buildCall(c.kind, child, { scheduled: true, seed: seedFromId(c.id), done: isChristmasDone(santaMoment(new Date(c.at))) }));
   const ok = await precacheClips(keys, locale, onProgress);
   const ready = ok === keys.length;
   scheduleStore.update(c.id, { ready });
@@ -102,10 +110,11 @@ export function ScheduleCallCard() {
   const family = useSantaFamily();
   const pass = useSantaPass();
   const calls = useScheduledCalls();
-  const kinds = schedulableKinds(pass.tier);
+  const [when, setWhen] = useState(() => msToParisLocal(defaultCallAt(Date.now())));
+  // The calls offered follow the chosen day: from December 25th on, Santa is back home.
+  const kinds = schedulableKinds(pass.tier, parisLocalToMs(when));
   const [childId, setChildId] = useState<string>('');
   const [kind, setKind] = useState<CallKind>(kinds[0]);
-  const [when, setWhen] = useState(() => msToParisLocal(CHRISTMAS_EVE_CALL_AT));
   const [error, setError] = useState<ScheduleError | null>(null);
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [now, setNow] = useState(() => Date.now());
@@ -119,6 +128,7 @@ export function ScheduleCallCard() {
   useEffect(() => {
     if (!kinds.includes(kind)) setKind(kinds[0]);
   }, [kinds, kind]);
+  const evePassed = now >= CHRISTMAS_EVE_CALL_AT;
   const child = family.children.find((c) => c.id === childId) ?? family.children[0] ?? null;
   const pending = pendingCalls(calls, now);
 
@@ -162,7 +172,7 @@ export function ScheduleCallCard() {
       <h2 id="schedule-title" className="font-display text-2xl font-bold text-text-body">
         📞 {tr(T.title, locale)}
       </h2>
-      <p className="mt-2 text-sm text-text-muted">{tr(T.intro, locale)}</p>
+      <p className="mt-2 text-sm text-text-muted">{tr(evePassed ? T.introAfter : T.intro, locale)}</p>
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <label className="grid gap-1 text-sm font-semibold text-text-body">
           {tr(T.child, locale)}
@@ -190,9 +200,9 @@ export function ScheduleCallCard() {
         </label>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => setWhen(msToParisLocal(CHRISTMAS_EVE_CALL_AT))} className="min-h-11 rounded-full bg-[#5f3dc4]/10 px-4 text-sm font-bold text-[#5f3dc4] dark:text-[#b197fc]">
+        {!evePassed && <button type="button" onClick={() => setWhen(msToParisLocal(CHRISTMAS_EVE_CALL_AT))} className="min-h-11 rounded-full bg-[#5f3dc4]/10 px-4 text-sm font-bold text-[#5f3dc4] dark:text-[#b197fc]">
           🌙 {tr(T.eve, locale)}
-        </button>
+        </button>}
         <motion.button type="button" onClick={add} whileTap={reduced ? undefined : { scale: 0.95 }} className="min-h-12 rounded-2xl bg-gradient-to-r from-[#c92a2a] to-[#f03e3e] px-6 font-bold text-white shadow-[0_5px_0_#8a1c1c]">
           {tr(T.add, locale)}
         </motion.button>
@@ -200,7 +210,7 @@ export function ScheduleCallCard() {
           {error ? tr(ERRORS[error], locale) : ''}
         </span>
       </div>
-      {!pass.tier && !pass.loading ? <p className="mt-2 text-xs text-text-muted">{tr(T.freeOnly, locale)}</p> : null}
+      {!pass.tier && !pass.loading ? <p className="mt-2 text-xs text-text-muted">{tr(evePassed ? T.freeOnlyAfter : T.freeOnly, locale)}</p> : null}
 
       <h3 className="mt-6 font-display text-lg font-bold text-text-body">{tr(T.pending, locale)}</h3>
       <ul className="mt-2 grid gap-2">

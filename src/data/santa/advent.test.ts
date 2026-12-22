@@ -13,6 +13,13 @@ describe('Santa Advent calendar unlocks', () => {
     expect(canOpenAdventDay(2, new Date('2026-12-01T23:00:00Z'))).toBe(true);
     expect(parisCalendarDate(new Date('2026-12-01T23:00:00Z'))).toEqual({year:2026,month:12,day:2});
   });
+  it('gives the free 25th door on Christmas morning and closes nothing in January', () => {
+    expect(canOpenAdventDay(25, new Date('2026-12-24T12:00:00Z'))).toBe(false);
+    expect(canOpenAdventDay(25, new Date('2026-12-25T08:00:00Z'))).toBe(true);
+    for (let d = 1; d <= 25; d++) expect(canOpenAdventDay(d, new Date('2027-01-02T10:00:00Z')), String(d)).toBe(true);
+    expect(canOpenAdventDay(1, new Date('2027-02-01T10:00:00Z'))).toBe(false);
+    expect(canOpenAdventDay(26, new Date('2027-01-02T10:00:00Z'))).toBe(false);
+  });
   it('gates only doors 4 through 24 behind the pass', () => {
     expect([1,2,3].map(adventNeedsPass)).toEqual([false,false,false]);
     expect(adventNeedsPass(4)).toBe(true);

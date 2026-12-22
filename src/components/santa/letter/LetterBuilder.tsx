@@ -9,6 +9,9 @@ import { useReducedMotion } from '@/lib/use-reduced-motion';
 import { SayButton } from '@/components/arcade/read-aloud';
 import { speak } from '@/lib/voice';
 import { GIFT_CATEGORIES, SANTA_GIFTS, giftById, type GiftCategory } from '@/data/santa/gifts';
+import { SANTA_THANKS, thanksById } from '@/data/santa/thanks';
+import { isChristmasDone } from '@/lib/santa/moment';
+import { useSantaMoment } from '@/lib/santa/use-moment';
 import { activeChild, santaStore, useSantaFamily } from '@/lib/santa/store';
 import { ChildSetup } from '@/components/santa/ChildSetup';
 
@@ -36,17 +39,40 @@ const T = {
   all: { fr: 'Tout', en: 'All' },
 } satisfies Record<string, L>;
 
+/** From Christmas morning on, the wish list becomes a thank-you letter: moments, never presents to count. */
+const THANKS = {
+  title: { fr: 'Mon merci au Père Noël', en: 'My thank-you to Santa' },
+  pick: { fr: 'Touche tes plus jolis moments de Noël. Ils vont sur ta lettre !', en: 'Tap your loveliest Christmas moments. They go on your letter!' },
+  body: { fr: 'Merci pour ce Noël ! Ce que j’ai aimé :', en: 'Thank you for this Christmas! What I loved:' },
+  empty: { fr: 'Choisis tes moments juste en dessous…', en: 'Pick your moments just below…' },
+  full: { fr: 'Ta lettre est pleine ! Enlève un moment pour en mettre un autre.', en: 'Your letter is full! Remove a moment to add another one.' },
+  sent: { fr: 'Le Père Noël a reçu ton merci !', en: 'Santa got your thank-you!' },
+  sentText: { fr: 'Ziggy, son petit lutin, le lui a apporté près de la cheminée. Écoute ce qu’il a à te dire !', en: 'Ziggy, his little elf, brought it to him by the fireplace. Listen to what he has to say!' },
+} satisfies Record<string, L>;
+
+type Pick = { id: string; emoji: string; color: string; label: L };
+
 export function LetterBuilder() {
   const locale = useLocale();
   const reduced = useReducedMotion();
   const family = useSantaFamily();
   const child = activeChild(family);
+  const done = isChristmasDone(useSantaMoment());
+  const X = done ? { ...T, ...THANKS } : T;
   const [cat, setCat] = useState<GiftCategory | 'all'>('all');
   const [stage, setStage] = useState<'write' | 'flying' | 'sent'>('write');
   const [full, setFull] = useState(false);
   const pad = useRef<HTMLCanvasElement | null>(null);
   const drawing = useRef(false);
   const last = useRef<{ x: number; y: number } | null>(null);
+
+  // "Send" is at the bottom of a long letter: the next screen starts at the top (it was hidden under the site's bar).
+  const shownStage = useRef(stage);
+  useEffect(() => {
+    if (shownStage.current === stage) return;
+    shownStage.current = stage;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [stage]);
 
   // Restore the signature on the pad.
   useEffect(() => {
@@ -58,13 +84,16 @@ export function LetterBuilder() {
   }, [child?.id, stage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!child) return <ChildSetup purpose="letter" />;
-  const wishes = child.wishes;
+  // The same letter, two contents: the wish list before Christmas (kept as it was), the thank-yous after.
+  const wishes = done ? (child.thanks ?? []) : child.wishes;
+  const itemById = (id: string): Pick | undefined => (done ? thanksById(id) : (giftById(id) ?? undefined));
+  const save = (ids: string[]) => santaStore.updateChild(child.id, done ? { thanks: ids } : { wishes: ids });
 
   const toggle = (id: string) => {
-    const g = giftById(id);
+    const g = itemById(id);
     if (!g) return;
     if (wishes.includes(id)) {
-      santaStore.updateChild(child.id, { wishes: wishes.filter((w) => w !== id) });
+      save(wishes.filter((w) => w !== id));
       setFull(false);
       return;
     }
@@ -72,8 +101,8 @@ export function LetterBuilder() {
       setFull(true);
       return;
     }
-    santaStore.updateChild(child.id, { wishes: [...wishes, id] });
-    void speak(`gift-${id}`, tr(g.label, locale), locale);
+    save([...wishes, id]);
+    void speak(`${done ? 'thanks' : 'gift'}-${id}`, tr(g.label, locale), locale);
   };
 
   const pos = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -108,20 +137,21 @@ export function LetterBuilder() {
   };
 
   const send = () => {
-    santaStore.updateChild(child.id, { letterSentAt: new Date().toISOString() });
+    const at = new Date().toISOString();
+    santaStore.updateChild(child.id, done ? { thanksSentAt: at } : { letterSentAt: at });
     setStage('flying');
     setTimeout(() => setStage('sent'), reduced ? 300 : 2600);
   };
 
-  const shown = cat === 'all' ? SANTA_GIFTS : SANTA_GIFTS.filter((g) => g.cat === cat);
+  const shown: Pick[] = done ? SANTA_THANKS : cat === 'all' ? SANTA_GIFTS : SANTA_GIFTS.filter((g) => g.cat === cat);
 
   return (
     <div className="mx-auto max-w-6xl px-4 pb-28 pt-24 sm:px-6 sm:pt-28">
       <div className="flex items-center justify-center gap-3 text-center print:hidden">
-        <h1 className="font-display text-4xl font-bold text-white text-balance drop-shadow-[0_3px_0_rgba(0,0,0,0.25)] sm:text-5xl">{tr(T.title, locale)}</h1>
-        <SayButton texts={[tr(T.title, locale), tr(T.pick, locale)]} locale={locale} size="md" className="shrink-0" />
+        <h1 className="font-display text-4xl font-bold text-white text-balance drop-shadow-[0_3px_0_rgba(0,0,0,0.25)] sm:text-5xl">{tr(X.title, locale)}</h1>
+        <SayButton texts={[tr(X.title, locale), tr(X.pick, locale)]} locale={locale} size="md" className="shrink-0" />
       </div>
-      <p className="mt-3 text-center text-lg text-white/85 print:hidden">{tr(T.pick, locale)}</p>
+      <p className="mt-3 text-center text-lg text-white/85 print:hidden">{tr(X.pick, locale)}</p>
 
       <AnimatePresence mode="wait">
         {stage === 'write' && (
@@ -133,16 +163,16 @@ export function LetterBuilder() {
                 🎄
               </span>
               <p className="relative font-display text-2xl font-bold">{tr(T.dear, locale)}</p>
-              <p className="relative mt-2 text-lg">{tr(T.body, locale)}</p>
+              <p className="relative mt-2 text-lg">{tr(X.body, locale)}</p>
               <ul className="relative mt-4 flex min-h-[7rem] flex-wrap gap-2">
                 <AnimatePresence>
                   {wishes.length === 0 && (
                     <motion.li key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="self-center text-[#a07a4a]">
-                      {tr(T.empty, locale)}
+                      {tr(X.empty, locale)}
                     </motion.li>
                   )}
                   {wishes.map((id) => {
-                    const g = giftById(id);
+                    const g = itemById(id);
                     if (!g) return null;
                     return (
                       <motion.li key={id} layout initial={reduced ? false : { scale: 0.3, opacity: 0, rotate: -20 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} exit={{ scale: 0.3, opacity: 0 }}>
@@ -203,7 +233,7 @@ export function LetterBuilder() {
 
             {/* Gift picker */}
             <div className="min-w-0 print:hidden">
-              <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-2 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0 [&::-webkit-scrollbar]:hidden">
+              {!done && <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-2 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0 [&::-webkit-scrollbar]:hidden">
                 <button type="button" onClick={() => setCat('all')} aria-pressed={cat === 'all'} className={`min-h-12 shrink-0 rounded-full px-4 font-bold ${cat === 'all' ? 'bg-white text-[#1b2150]' : 'bg-white/15 text-white ring-1 ring-white/25'}`}>
                   ✨ {tr(T.all, locale)}
                 </button>
@@ -218,8 +248,8 @@ export function LetterBuilder() {
                     <span aria-hidden="true">{c.emoji}</span> {tr(c.label, locale)}
                   </button>
                 ))}
-              </div>
-              {full && <p className="mt-3 rounded-2xl bg-amber-300/90 px-4 py-2 font-semibold text-[#3b1f00]">{tr(T.full, locale)}</p>}
+              </div>}
+              {full && <p className="mt-3 rounded-2xl bg-amber-300/90 px-4 py-2 font-semibold text-[#3b1f00]">{tr(X.full, locale)}</p>}
               <ul className="mt-4 grid grid-cols-3 gap-3 sm:grid-cols-4">
                 {shown.map((g) => {
                   const on = wishes.includes(g.id);
@@ -273,10 +303,10 @@ export function LetterBuilder() {
               🎅📬
             </div>
             <div className="mt-4 flex items-center gap-3">
-              <h2 className="font-display text-4xl font-bold text-balance">{tr(T.sent, locale)}</h2>
-              <SayButton texts={[tr(T.sent, locale), tr(T.sentText, locale)]} locale={locale} size="md" className="shrink-0" />
+              <h2 className="font-display text-4xl font-bold text-balance">{tr(X.sent, locale)}</h2>
+              <SayButton texts={[tr(X.sent, locale), tr(X.sentText, locale)]} locale={locale} size="md" className="shrink-0" />
             </div>
-            <p className="mt-3 text-lg text-white/85">{tr(T.sentText, locale)}</p>
+            <p className="mt-3 text-lg text-white/85">{tr(X.sentText, locale)}</p>
             <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row">
               <Link href="/pere-noel/appel?k=message" className="inline-flex min-h-16 items-center gap-2 rounded-full bg-[#2fb344] px-7 font-display text-xl font-bold shadow-lg">
                 🎧 {tr(T.listen, locale)}

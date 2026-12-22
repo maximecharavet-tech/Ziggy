@@ -30,6 +30,8 @@ export const SANTA_ADVENT: AdventEntry[] = [
   e(22,'challenge','Le petit coup de main','Choisis une petite chose pour aider quelqu’un aujourd’hui.','A little helping hand','Choose one little way to help someone today.'),
   e(23,'message','La veille approche','Les lumières brillent, les histoires se racontent. Profite de ce joli moment.','The eve is near','The lights are glowing and stories are being told. Enjoy this lovely moment.'),
   e(24,'story','La nuit scintillante','Au Pôle Nord, les lutins se souhaitèrent une belle soirée. Le ciel brillait doucement. Chacun pensa à un souvenir heureux, puis s’installa près du feu pour écouter une dernière histoire.','The sparkling night','At the North Pole, the elves wished one another a lovely evening. The sky glowed softly. Each thought of a happy memory, then settled by the fire for one last story.'),
+  // A last, free door on Christmas morning: a present for every family.
+  e(25,'message','Joyeux Noël !','Ho ho ho ! Je te souhaite un très joyeux Noël, plein de rires, de câlins et de jolies histoires.','Merry Christmas!','Ho ho ho! I wish you a very merry Christmas, full of laughter, hugs and lovely stories.'),
 ];
 
 /** Calendar dates are evaluated in Paris so every family opens a door together. */
@@ -39,11 +41,12 @@ export function parisCalendarDate(now: Date): { year: number; month: number; day
 }
 
 export function canOpenAdventDay(day: number, now = new Date()): boolean {
-  if (!Number.isInteger(day) || day < 1 || day > 24) return false;
+  if (!Number.isInteger(day) || day < 1 || day > 25) return false;
   const { month, day: today } = parisCalendarDate(now);
   if (month === 11) return day === 1;
   if (month === 12) return day <= today;
-  return month > 12;
+  // January still belongs to last Christmas (the passes run until the 31st): nothing closes again.
+  return month === 1;
 }
 
 export function adventNeedsPass(day: number): boolean { return day >= 4 && day <= 24; }

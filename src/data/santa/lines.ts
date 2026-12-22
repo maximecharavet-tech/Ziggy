@@ -84,6 +84,16 @@ export const SANTA_LINES = {
   'msg.noLetter': { fr: 'Ziggy, mon petit lutin, me dit que tu prépares ta lettre. J’ai hâte de la lire !', en: 'Ziggy, my little elf, tells me you’re writing your letter. I can’t wait to read it!' },
   'msg.busy': { fr: 'Ici, les lutins fabriquent des jouets jour et nuit, et les rennes s’entraînent à voler.', en: 'Here, the elves are making toys day and night, and the reindeer are practising their flying.' },
   'msg.close': { fr: 'Je t’appellerai bientôt pour parler de ta liste. Gros bisous du Pôle Nord !', en: 'I’ll call you soon to talk about your list. Big hugs from the North Pole!' },
+  // After Christmas (from the morning of December 25th): Santa is back home. No question about
+  // presents (some children had few): a lovely moment, and a thank-you to someone.
+  'after.open': { fr: 'Ça y est, ma grande tournée est finie ! Je suis bien rentré à la maison, au Pôle Nord.', en: 'There we are, my big journey is over! I am safely back home, at the North Pole.' },
+  'after.nap': { fr: 'Les rennes font une longue sieste dans la paille. Et les lutins ont enfin rangé tout l’atelier !', en: 'The reindeer are having a long nap in the hay. And the elves have finally tidied the whole workshop!' },
+  'after.letter': { fr: 'J’ai gardé ta lettre près de ma cheminée. Merci, elle est magnifique !', en: 'I kept your letter by my fireplace. Thank you, it is beautiful!' },
+  'after.best.ask': { fr: 'Dis-moi, quel a été ton plus joli moment de Noël ?', en: 'Tell me, what was your loveliest Christmas moment?' },
+  'after.best.react': { fr: 'Oh, comme c’est beau ! Je le garde bien au chaud dans mon cœur.', en: 'Oh, how lovely! I will keep it warm in my heart.' },
+  'after.thanks.ask': { fr: 'Et toi, à qui as-tu envie de dire un grand merci ?', en: 'And you, who would you like to say a big thank you to?' },
+  'after.thanks.react': { fr: 'Oh, quelle belle idée ! Dire merci, ça réchauffe le cœur comme un bon chocolat chaud.', en: 'What a lovely idea! A thank-you warms the heart like a good hot chocolate.' },
+  'after.close': { fr: 'Je vais me reposer un peu, bien au chaud dans mes pantoufles. Prends bien soin de toi, et on se retrouve au prochain Noël !', en: 'I am going to rest a little, nice and warm in my slippers. Take good care of yourself, and we will meet again next Christmas!' },
   // Live AI call (Pack magique): fixed lines around the free conversation
   'ai.intro': { fr: 'Et maintenant, si tu veux, tu peux me poser toutes tes questions ! Appuie sur le gros bouton pour me parler.', en: 'And now, if you like, you can ask me all your questions! Press the big button to talk to me.' },
   'ai.again': { fr: 'Pardon, je n’ai pas bien entendu. Tu peux répéter ?', en: 'Sorry, I didn’t quite hear. Can you say it again?' },
@@ -112,7 +122,7 @@ const cap = (s: string) => s.charAt(0).toLocaleUpperCase() + s.slice(1);
 
 /**
  * A clip key → the exact words. Keys:
- *  line:<id> · live:<id> · gift:<giftId> · proud:<proudId> · age:<2–12> · advent:<1–24> · name:<hello|bye|plain>:<first name>
+ *  line:<id> · live:<id> · gift:<giftId> · proud:<proudId> · age:<2–12> · advent:<1–25> · name:<hello|bye|plain>:<first name>
  * Returns null for anything else (the voice route speaks nothing it doesn't know).
  */
 export function santaText(key: string, locale: SantaLocale): string | null {

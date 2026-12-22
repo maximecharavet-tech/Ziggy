@@ -13,6 +13,7 @@
 import type { CallKind } from './call-script';
 import type { SantaTier } from './types';
 import { SANTA_VALID_UNTIL_MS } from './offer';
+import { isChristmasDone, santaMoment } from './moment';
 
 export type ScheduledCall = {
   id: string;
@@ -35,15 +36,25 @@ export const MAX_SCHEDULED = 6;
 /** 24 December 2026, 6:30 pm in Paris: the default Christmas Eve call. */
 export const CHRISTMAS_EVE_CALL_AT = Date.parse('2026-12-24T18:30:00+01:00');
 
-/** Which calls a family may schedule: free → the voice message only; any pack → every call. */
-export function schedulableKinds(tier: SantaTier | null): CallKind[] {
-  return tier ? ['veille', 'liste', 'nouvelles', 'message'] : ['message'];
+/**
+ * Which calls a family may schedule: free → the voice message only; any pack → every call.
+ * `at` is when the phone will ring: from Christmas morning on, only the calls where Santa is back home.
+ */
+export function schedulableKinds(tier: SantaTier | null, at?: number): CallKind[] {
+  if (!tier) return ['message'];
+  const done = at !== undefined && Number.isFinite(at) && isChristmasDone(santaMoment(new Date(at)));
+  return done ? ['merci', 'message'] : ['veille', 'liste', 'nouvelles', 'message'];
+}
+
+/** The time the form offers first: Christmas Eve, then (once it has passed) the next full hour. */
+export function defaultCallAt(now: number): number {
+  return now < CHRISTMAS_EVE_CALL_AT ? CHRISTMAS_EVE_CALL_AT : Math.ceil((now + 15 * 60_000) / 3_600_000) * 3_600_000;
 }
 
 export type ScheduleError = 'past' | 'too-late' | 'kind' | 'full';
 
 export function validateSchedule(input: { kind: CallKind; at: number }, ctx: { now: number; tier: SantaTier | null; pending: number }): ScheduleError | null {
-  if (!schedulableKinds(ctx.tier).includes(input.kind)) return 'kind';
+  if (!schedulableKinds(ctx.tier, input.at).includes(input.kind)) return 'kind';
   // The time input has minute precision: the current minute is still fine (it rings at once).
   if (!Number.isFinite(input.at) || input.at < Math.floor(ctx.now / 60_000) * 60_000) return 'past';
   if (input.at > SANTA_VALID_UNTIL_MS) return 'too-late';
@@ -134,7 +145,7 @@ let cache: ScheduledCall[] | null = null;
 const listeners = new Set<() => void>();
 const EMPTY: ScheduledCall[] = [];
 
-const KINDS: CallKind[] = ['liste', 'nouvelles', 'veille', 'message'];
+const KINDS: CallKind[] = ['liste', 'nouvelles', 'veille', 'merci', 'message'];
 
 export function parseSchedule(raw: unknown): ScheduledCall[] {
   if (!Array.isArray(raw)) return [];

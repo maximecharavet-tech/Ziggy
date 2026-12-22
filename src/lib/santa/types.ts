@@ -23,6 +23,10 @@ export type SantaChild = {
   signature?: string | null;
   /** When the letter was sent to the North Pole (ISO date). */
   letterSentAt?: string | null;
+  /** After Christmas: the moments the child says thank you for (ids from SANTA_THANKS). */
+  thanks?: string[];
+  /** When the thank-you letter was sent (ISO date). */
+  thanksSentAt?: string | null;
 };
 
 export type SantaFamily = {

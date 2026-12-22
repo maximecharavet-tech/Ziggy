@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCall, callClips, CALL_KINDS, LIVE_DISCLOSURE, type CallKind } from './call-script';
+import { buildCall, callClips, callKindsAt, CALL_KINDS, LIVE_DISCLOSURE, type CallKind } from './call-script';
 import { santaText, SANTA_LINES } from '@/data/santa/lines';
 import { SANTA_GIFTS } from '@/data/santa/gifts';
 import { SANTA_PROUD } from '@/data/santa/proud';
@@ -37,7 +37,7 @@ describe('guided calls', () => {
   });
 
   it('opens the live AI part by saying that Santa’s live answers are made by an AI (EU AI Act art. 50)', () => {
-    for (const k of ['liste', 'nouvelles'] as const) {
+    for (const k of ['liste', 'nouvelles', 'merci'] as const) {
       const steps = buildCall(k, child(), { ai: true });
       const at = steps.findIndex((s) => s.t === 'ai');
       const before = steps[at - 1];
@@ -49,6 +49,23 @@ describe('guided calls', () => {
       expect(text).toMatch(locale === 'fr' ? /intelligence artificielle/ : /artificial intelligence/);
       expect(text).toMatch(locale === 'fr' ? /pas une vraie personne/ : /not a real person/);
     }
+  });
+
+  it('after Christmas, Santa is back home: no toys to make, no list, no question about presents', () => {
+    expect(callKindsAt(false)).toEqual(['liste', 'nouvelles', 'veille']);
+    expect(callKindsAt(true)).toEqual(['merci']);
+    for (const steps of [buildCall('merci', child()), buildCall('merci', child(), { preview: true }), buildCall('message', child(), { done: true })]) {
+      const clips = callClips(steps);
+      expect(clips).toContain('line:after.open');
+      for (const k of clips) {
+        expect(k).not.toMatch(/^(gift|age):|^line:(list|eve|news|close\.work|msg\.(letter|busy|close))/);
+        expect(santaText(k, 'fr'), k).not.toMatch(/cadeau|jouet|liste/i);
+      }
+      expect(steps.at(-1)).toMatchObject({ t: 'end' });
+    }
+    // Thanked only for a letter that was really sent (before or after Christmas).
+    expect(callClips(buildCall('merci', child({ letterSentAt: null })))).not.toContain('line:after.letter');
+    expect(callClips(buildCall('merci', child({ letterSentAt: null, thanksSentAt: '2026-12-26' })))).toContain('line:after.letter');
   });
 
   it('reads at most three wishes and mentions the proud moment', () => {

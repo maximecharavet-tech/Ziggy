@@ -7,7 +7,7 @@ import type { SantaChild, SantaSceneHandle } from './types';
 import { giftById } from '@/data/santa/gifts';
 import { proudById } from '@/data/santa/proud';
 
-export type CallKind = 'liste' | 'nouvelles' | 'veille' | 'message';
+export type CallKind = 'liste' | 'nouvelles' | 'veille' | 'merci' | 'message';
 export type Expression = Parameters<SantaSceneHandle['setExpression']>[0];
 
 export type CallStep =
@@ -17,7 +17,12 @@ export type CallStep =
   | { t: 'ai' }
   | { t: 'end'; reason: 'done' | 'preview' };
 
-export const CALL_KINDS: CallKind[] = ['liste', 'nouvelles', 'veille'];
+export const CALL_KINDS: CallKind[] = ['liste', 'nouvelles', 'veille', 'merci'];
+
+/** The video calls that make sense at a moment: no "I'm making your toys" once Christmas is over. */
+export function callKindsAt(done: boolean): CallKind[] {
+  return done ? ['merci'] : ['liste', 'nouvelles', 'veille'];
+}
 
 const line = (id: string) => `line:${id}`;
 /** The clip that tells the child, before the live AI part, that Santa's live answers are made by an AI. */
@@ -55,7 +60,7 @@ export function spokenWishes(child: SantaChild, max = 3): string[] {
   return child.wishes.filter((id) => giftById(id)).slice(0, max);
 }
 
-export function buildCall(kind: CallKind, child: SantaChild, opts: { preview?: boolean; ai?: boolean; seed?: number; scheduled?: boolean } = {}): CallStep[] {
+export function buildCall(kind: CallKind, child: SantaChild, opts: { preview?: boolean; ai?: boolean; seed?: number; scheduled?: boolean; done?: boolean } = {}): CallStep[] {
   const seed = opts.seed ?? 7;
   const react = reactions(seed);
   const giftReact = rand(seed + 1);
@@ -66,6 +71,14 @@ export function buildCall(kind: CallKind, child: SantaChild, opts: { preview?: b
   if (kind === 'message') {
     steps.push(say([nameClip(child, 'hello'), line('msg.open')], 'wave'));
     if (opts.scheduled) steps.push(say([line('sched.open')], 'laugh'));
+    if (opts.done) {
+      // Christmas is over: Santa is back home (no more toys to make, no list to talk about).
+      steps.push(say([line('after.open')], 'laugh'));
+      steps.push(say([line(child.letterSentAt || child.thanksSentAt ? 'after.letter' : 'after.nap')]));
+      steps.push(say([line('after.close'), line('close.hohoho')], 'wave'));
+      steps.push({ t: 'end', reason: 'done' });
+      return steps;
+    }
     steps.push(say([line(child.letterSentAt ? 'msg.letter' : 'msg.noLetter')], 'laugh'));
     steps.push(say([line('msg.busy')]));
     steps.push(say([line('msg.close'), nameClip(child, 'bye')], 'wave'));
@@ -129,6 +142,25 @@ export function buildCall(kind: CallKind, child: SantaChild, opts: { preview?: b
     steps.push(say([line('eve.carrot.ask')], 'listen'), listen(), say([line('eve.carrot.react')], 'laugh'));
     steps.push(say([line('eve.sleep')], 'listen'), listen(4000), say([line('eve.sleep.react')], 'wink'));
     steps.push(say([line('eve.close'), nameClip(child, 'bye')], 'wave'));
+    steps.push({ t: 'end', reason: 'done' });
+    return steps;
+  }
+
+  if (kind === 'merci') {
+    steps.push(say([line('after.open')], 'laugh'), { t: 'sfx', id: 'bells' }, say([line('after.nap')], 'laugh'));
+    if (opts.preview) {
+      // not `preview.sleigh`: the sleigh is parked and the reindeer are asleep
+      steps.push(say([line('after.close'), line('close.hohoho')], 'wave'));
+      steps.push({ t: 'end', reason: 'preview' });
+      return steps;
+    }
+    if (child.letterSentAt || child.thanksSentAt) steps.push(say([line('after.letter')], 'write'));
+    steps.push(say([line('after.best.ask')], 'listen'), listen(8000), say([line('after.best.react')], 'laugh'));
+    if (proud) steps.push(say([line('proud.intro'), `proud:${proud.id}`, line('proud.bravo')], 'wink'));
+    steps.push(say([line('after.thanks.ask')], 'listen'), listen(7000), say([line('after.thanks.react')], 'laugh'));
+    steps.push(say([line('ziggy.hello')], 'wave'));
+    if (opts.ai) steps.push(say([LIVE_DISCLOSURE, line('ai.intro')], 'listen'), { t: 'ai' });
+    steps.push(say([line('after.close'), line('close.hohoho')], 'wave'));
     steps.push({ t: 'end', reason: 'done' });
     return steps;
   }

@@ -6,6 +6,7 @@ import { Link, usePathname } from '@/i18n/navigation';
 import { tr, type L } from '@/lib/i18n-text';
 import { haptic } from '@/lib/app-bridge';
 import { CHRISTMAS_END } from './AppChristmas';
+import { useNow } from '@/lib/santa/use-moment';
 
 type Tab = { href: '/app' | '/monde' | '/dodo' | '/creer' | '/pere-noel'; emoji: string; label: L; color: string; match: (p: string) => boolean };
 
@@ -27,7 +28,9 @@ const NOEL: Tab = { href: '/pere-noel', emoji: '🎅', label: { fr: 'Noël', en:
 export function AppTabBar() {
   const locale = useLocale();
   const pathname = usePathname();
-  const noel = Date.now() < CHRISTMAS_END;
+  // Read after mounting: a page built in December and opened in January must hydrate with the same tabs.
+  const now = useNow();
+  const noel = now === null || now.getTime() < CHRISTMAS_END;
   const tabs = noel ? [...TABS, NOEL] : TABS;
   const active = tabs.findIndex((t) => t.match(pathname));
   return (

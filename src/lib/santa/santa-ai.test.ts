@@ -3,7 +3,7 @@ import { cleanChildText, cleanReply, santaProviders, santaReply, santaReplyStrea
 
 describe('Santa live call', () => {
   it('the persona carries the safety rules', () => {
-    const p = santaSystemPrompt({ locale: 'fr', age: 6, wishes: ['velo', 'nope'] });
+    const p = santaSystemPrompt({ locale: 'fr', age: 6, wishes: ['velo', 'nope'] }, new Date('2026-12-10T17:00:00+01:00'));
     expect(p).toMatch(/never ask for it/);
     expect(p).toContain('un vélo');
     expect(p).toMatch(/Never say you are a human/);
@@ -11,6 +11,17 @@ describe('Santa live call', () => {
     expect(p).toMatch(/never promise a specific gift/);
     expect(p).toMatch(/naughty list/);
     expect(santaSystemPrompt({ locale: 'en', age: 99, wishes: [] })).toContain('a 12-year-old');
+  });
+
+  it('the persona knows Christmas is over, and never asks what the child received', () => {
+    const at = (iso: string) => santaSystemPrompt({ locale: 'fr', age: 6, wishes: ['velo'] }, new Date(iso));
+    expect(at('2026-12-24T18:00:00+01:00')).toMatch(/It is Christmas Eve/);
+    for (const iso of ['2026-12-25T10:00:00+01:00', '2027-01-05T10:00:00+01:00']) {
+      const p = at(iso);
+      expect(p).toMatch(/back home/);
+      expect(p).toMatch(/Never ask which presents/);
+      expect(p).not.toContain('un vélo');
+    }
   });
 
   it('cleans what the child said and what Santa answers', () => {

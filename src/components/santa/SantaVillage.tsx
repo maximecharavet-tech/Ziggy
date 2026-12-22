@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { useLocale } from "next-intl";
 import { Link } from "@/i18n/navigation";
@@ -14,6 +13,8 @@ import {
   SANTA_VALID_UNTIL_TEXT,
 } from "@/lib/santa/offer";
 import { useSantaPass } from "@/lib/santa/pass-client";
+import { isChristmasDone, santaMoment, sleepsUntilEve } from "@/lib/santa/moment";
+import { useNow } from "@/lib/santa/use-moment";
 
 const T = {
   eyebrow: { fr: "L’appli du Père Noël", en: "Santa’s app" },
@@ -87,8 +88,8 @@ const T = {
     en: "What happens to my child’s first name?",
   },
   a2: {
-    fr: "Il reste sur votre appareil. Seul le prénom est envoyé pour que le Père Noël le prononce (un petit fichier audio du prénom seul, sans rien d’autre).",
-    en: "It stays on your device. Only the first name is sent so Santa can say it (a tiny audio clip of the name alone, nothing else).",
+    fr: "Il reste sur votre appareil et n’est jamais envoyé à une IA ni à un service de voix. Les prénoms les plus courants sont déjà enregistrés sur notre site : l’appli charge ce petit fichier, rien d’autre. Pour les autres, le Père Noël salue votre enfant sans dire son prénom.",
+    en: "It stays on your device and is never sent to an AI or a voice service. The most common names are already recorded on our site: the app loads that small file, nothing else. For other names, Santa greets your child without saying it.",
   },
   q3: {
     fr: "Et si mon enfant demande si le Père Noël est réel ?",
@@ -103,6 +104,17 @@ const T = {
     fr: "Écrivez-nous depuis l’adresse du reçu : nous regardons chaque demande avec bienveillance. Les détails sont dans les conditions.",
     en: "Write to us from the receipt’s address: we look at every request kindly. Details are in the terms.",
   },
+} satisfies Record<string, L>;
+
+/** From Christmas morning on: Santa is back home. */
+const AFTER = {
+  pill: { fr: "Le Père Noël est bien rentré au Pôle Nord", en: "Santa is safely back at the North Pole" },
+  subtitle: { fr: "Dis-lui merci, raconte-lui ton Noël en appel vidéo et prends ta photo avec lui !", en: "Say thank you, tell him about your Christmas on a video call and take your photo with him!" },
+  write: { fr: "Écrire mon merci", en: "Write my thank-you" },
+  letterTitle: { fr: "Mon merci", en: "My thank-you" },
+  letterText: { fr: "Choisis tes plus jolis moments et signe avec ton doigt.", en: "Pick your loveliest moments and sign with your finger." },
+  step1: { fr: "Votre enfant écrit un merci en touchant de grandes images (même sans savoir lire).", en: "Your child writes a thank-you by tapping big pictures (no reading needed)." },
+  step2: { fr: "Le Père Noël l’appelle en vidéo, dit son prénom, lui demande son plus joli moment et l’écoute répondre.", en: "Santa video-calls, says their name, asks about their loveliest moment and listens to the answer." },
 } satisfies Record<string, L>;
 
 const DOORS = [
@@ -156,22 +168,17 @@ const DOORS = [
   },
 ] as const;
 
-function daysToChristmas(now = new Date()) {
-  const y =
-    now.getMonth() === 11 && now.getDate() > 25
-      ? now.getFullYear() + 1
-      : now.getFullYear();
-  const xmas = new Date(y, 11, 25);
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.round((xmas.getTime() - today.getTime()) / 86_400_000);
-}
 
 export function SantaVillage() {
   const locale = useLocale();
   const reduced = useReducedMotion();
   const pass = useSantaPass();
-  const [days, setDays] = useState<number | null>(null);
-  useEffect(() => setDays(daysToChristmas()), []);
+  const now = useNow();
+  const moment = now ? santaMoment(now) : null;
+  const done = isChristmasDone(moment);
+  // Days before the 25th: one more than the sleeps before Christmas Eve.
+  const days = now && !done ? sleepsUntilEve(now) + 1 : null;
+  const subtitle = tr(done ? AFTER.subtitle : T.subtitle, locale);
 
   return (
     <div className="pb-24">
@@ -186,15 +193,15 @@ export function SantaVillage() {
           />
         </div>
         <div className="relative -mt-16 flex flex-col items-center px-4 text-center sm:-mt-20">
-          {days !== null && (
+          {now && (
             <motion.p
               initial={reduced ? false : { opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               className="mb-3 inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-1.5 text-sm font-bold ring-1 ring-white/25 backdrop-blur"
             >
               🎄{" "}
-              {days === 0
-                ? tr(T.today, locale)
+              {days === null
+                ? tr(moment === "day" ? T.today : AFTER.pill, locale)
                 : `${tr(T.daysLeft, locale)} ${days} ${days === 1 ? tr(T.day, locale) : tr(T.days, locale)}`}
             </motion.p>
           )}
@@ -207,21 +214,21 @@ export function SantaVillage() {
               {tr(T.title, locale)}
             </h2>
             <SayButton
-              texts={[tr(T.title, locale), tr(T.subtitle, locale)]}
+              texts={[tr(T.title, locale), subtitle]}
               locale={locale}
               size="md"
               className="shrink-0"
             />
           </div>
           <p className="mt-3 max-w-xl text-lg font-semibold text-white/90 drop-shadow sm:text-xl">
-            {tr(T.subtitle, locale)}
+            {subtitle}
           </p>
           <div className="mt-6 flex w-full max-w-md flex-col gap-3 sm:max-w-none sm:flex-row sm:justify-center">
             <Link
               href="/pere-noel/lettre"
               className="inline-flex min-h-16 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#c92a2a] to-[#f03e3e] px-8 font-display text-xl font-bold shadow-[0_8px_0_#8a1c1c] transition-transform active:translate-y-1 active:shadow-[0_3px_0_#8a1c1c]"
             >
-              ✉️ {tr(T.write, locale)}
+              ✉️ {tr(done ? AFTER.write : T.write, locale)}
             </Link>
             <Link
               href="/pere-noel/appel"
@@ -263,10 +270,10 @@ export function SantaVillage() {
                   {d.emoji}
                 </span>
                 <span className="mt-auto pt-3 font-display text-xl font-bold leading-tight sm:text-2xl">
-                  {tr(d.title, locale)}
+                  {tr(done && d.href === "/pere-noel/lettre" ? AFTER.letterTitle : d.title, locale)}
                 </span>
                 <span className="mt-1 text-sm leading-snug text-white/90">
-                  {tr(d.text, locale)}
+                  {tr(done && d.href === "/pere-noel/lettre" ? AFTER.letterText : d.text, locale)}
                 </span>
               </Link>
             </motion.li>
@@ -294,7 +301,7 @@ export function SantaVillage() {
             {tr(T.how, locale)}
           </h3>
           <ol className="mt-4 grid gap-4 sm:grid-cols-3">
-            {[T.step1, T.step2, T.step3].map((s, i) => (
+            {[done ? AFTER.step1 : T.step1, done ? AFTER.step2 : T.step2, T.step3].map((s, i) => (
               <li
                 key={i}
                 className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-[#efe0c4]"
