@@ -21,10 +21,10 @@ describe('Zouip models', () => {
       expect(g.getAttribute('color'), t.id).toBeTruthy();
       expect(Math.abs(b.min.y), t.id).toBeLessThan(0.01);
       expect(b.max.y, t.id).toBeLessThanOrEqual(1.001);
-      expect(tris, t.id).toBeLessThan(12000);
+      expect(tris, t.id).toBeLessThan(16000);
       const far = farGeometry(g).index!.count / 3;
       expect(far, `${t.id} far`).toBeGreaterThan(10);
-      expect(far, `${t.id} far`).toBeLessThan(2600);
+      expect(far, `${t.id} far`).toBeLessThan(3600);
     }
   });
   it('grounds, tufts and saucers build', () => {

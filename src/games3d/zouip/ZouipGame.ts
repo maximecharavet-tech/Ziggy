@@ -10,6 +10,7 @@ import { makeProp } from '../kart/props';
 import { makeScarf } from '../ziggy/model';
 import { ZouipAudio } from './audio';
 import type { Paint, ZouipWorld } from './catalog';
+import { Daylight, dayOf } from './day';
 import { BEAM, FINALE_TIME, MAX_LEVEL, WORLD_RADIUS, ZouipSim, loadZouipEngine, type Saucer, type SaucerInput, type Wish, type ZouipEvent, type ZouipStats } from './engine';
 import type { Look, SparkFx, BeamFx } from './look';
 import { makeGlLook } from './look-gl';
@@ -29,6 +30,11 @@ export interface ZouipState {
   energy: number;
   mega: boolean;
   caught: number;
+  /** Rings left in the race, or 0. */
+  rings: number;
+  ringN: number;
+  /** Stars caught in the shower, or -1 when there is none. */
+  stars: number;
   wish: Wish | null;
   question: Question | null;
   paused: boolean;
@@ -60,6 +66,7 @@ interface Kind {
   mesh: THREE.InstancedMesh;
   /** The simple version, for the ones that look small. */
   far: THREE.InstancedMesh;
+  mini: THREE.InstancedMesh;
   index: number;
 }
 
@@ -93,6 +100,7 @@ export class ZouipGame {
   private paused = false;
   private wantMusic = true;
   private gone = false;
+  private bound = 0;
   private lowPower: boolean;
   private audio = new ZouipAudio();
   private resize: ResizeObserver;
@@ -108,9 +116,25 @@ export class ZouipGame {
   private flakes: ReturnType<Look['flakes']> | null = null;
   private meadow: ReturnType<NonNullable<Look['meadow']>> | null = null;
   private rainbow: THREE.Group | null = null;
+  private day: Daylight;
+  private dayT = 0;
+  private hemi = new THREE.HemisphereLight();
+  private hemiPower = 1;
+  private front = new THREE.DirectionalLight('#fff6ea', 0.5);
+  private fireflies: ReturnType<Look['flakes']> | null = null;
+  private rings: { m: THREE.Mesh; core: THREE.Mesh; pop: number }[] = [];
+  private stars: THREE.InstancedMesh;
+  private wings: [THREE.InstancedMesh, THREE.InstancedMesh] | null = null;
+  /** The look at the horizon when the sky opens, 1 → 0. */
+  private vista = 0;
+  private starTmp = { x: 0, z: 0, y: 0, seen: false };
+  private shower = false;
+  private falling = 0;
   /** Opening shot 0–1 (1 = flying view), closing shot 0–1 (1 = close to Ziggy). */
   private opening = 0;
   private closing = 0;
+  /** 0 → 1: the saucer goes back above the island for the end. */
+  private homing = 0;
   private roll = 0;
   private lead = new THREE.Vector2();
   private lastTry = 0;
@@ -141,6 +165,7 @@ export class ZouipGame {
   private frustum = new THREE.Frustum();
   private pv = new THREE.Matrix4();
   private v = new THREE.Vector3();
+  private tint = new THREE.Color();
 
   /** Loads the engine (Rust) and the best graphics of this device, and prepares every shader. */
   static async create(canvas: HTMLCanvasElement, opts: ZouipGameOptions, cb: ZouipCallbacks): Promise<ZouipGame> {
@@ -174,14 +199,16 @@ export class ZouipGame {
     this.sparks = look.sparks();
     this.waves = look.waves();
 
+    const sunColor = world.id === 'neige' ? '#e6f0ff' : world.id === 'ville' ? '#ffe2bd' : world.id === 'espace' ? '#e9dcff' : '#fff1d4';
+    this.day = new Daylight(world, sunColor);
     const r = rng(seed + 5);
     this.buildWorld(world, r);
     this.confetti = new Confetti(this.lowPower ? 140 : 280);
     this.scene.add(look.sky(), this.confetti.mesh, this.bubbleGroup, this.sparks.object, this.waves.group);
 
     // The models, then the engine (it needs the width of the shadows).
-    const mat = look.toy({ extra: world.id === 'espace' ? { emissive: '#251b45', emissiveIntensity: look.kind === 'webgpu' ? 0.35 : 1 } : {} });
-    const gold = look.toy({ roughness: 0.2, metalness: 0.85, extra: { emissive: '#7a4a00', emissiveIntensity: 0.5 } });
+    const mat = look.toy({ lit: true, extra: world.id === 'espace' ? { emissive: '#251b45' } : {} });
+    const gold = look.toy({ lit: true, roughness: 0.2, metalness: 0.85, extra: { emissive: '#7a4a00', emissiveIntensity: 0.5 } });
     const geos = world.items.map((t) => itemGeometry(t.model, t.golden));
     const foot = geos.map((g) => {
       const b = g.boundingBox!;
@@ -192,15 +219,15 @@ export class ZouipGame {
     world.items.forEach((type, index) => {
       const n = this.sim.first[index + 1] - this.sim.first[index];
       if (!n) return;
-      const [mesh, far] = [geos[index], farGeometry(geos[index])].map((g) => {
+      const [mesh, far, mini] = [geos[index], farGeometry(geos[index]), farGeometry(geos[index], 6)].map((g, detail) => {
         const m = new THREE.InstancedMesh(g, type.golden ? gold : mat, n);
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         m.frustumCulled = false;
-        m.castShadow = look.rich;
+        m.castShadow = look.rich && detail < 2;
         this.scene.add(m);
         return m;
       });
-      this.kinds.push({ index, mesh, far });
+      this.kinds.push({ index, mesh, far, mini });
     });
     this.blobs = new THREE.InstancedMesh(
       new THREE.CircleGeometry(0.5, 18).rotateX(-Math.PI / 2),
@@ -224,6 +251,8 @@ export class ZouipGame {
     this.sim.saucers.forEach((_, i) => this.ships.push(this.makeShip(i)));
     look.environment(this.scene, this.ziggy);
 
+    this.stars = this.makeStars();
+    this.makeRings();
     this.arrow = this.makeArrow();
     this.scene.add(this.arrow);
 
@@ -264,8 +293,10 @@ export class ZouipGame {
       const [a, b] = [s.first[k.index] * 16, s.first[k.index + 1] * 16];
       bind(k.mesh, s.near.subarray(a, b));
       bind(k.far, s.far.subarray(a, b));
+      bind(k.mini, s.mini.subarray(a, b));
     }
     bind(this.blobs, s.blobs);
+    this.bound = s.version;
   }
 
   /* ───────────── World ───────────── */
@@ -274,13 +305,12 @@ export class ZouipGame {
     const s = this.scene;
     const space = world.id === 'espace';
     s.fog = new THREE.Fog(world.fog, 60, 260);
-    s.add(new THREE.HemisphereLight(space ? '#cbb8ff' : '#ffffff', world.ground[1], this.look.rich ? (space ? 1 : 0.6) : space ? 1.5 : 1.15));
-    this.sun.color.set(world.id === 'neige' ? '#e6f0ff' : world.id === 'ville' ? '#ffe2bd' : space ? '#e9dcff' : '#fff1d4');
-    this.sun.intensity = 2.15;
+    this.hemi.color.set(space ? '#cbb8ff' : '#ffffff');
+    this.hemi.groundColor.set(world.ground[1]);
+    this.hemiPower = this.look.rich ? (space ? 1 : 0.6) : space ? 1.5 : 1.15;
     // A soft light from the front: faces are never in the shade.
-    const front = new THREE.DirectionalLight('#fff6ea', this.look.rich ? 0.55 : 0.4);
-    front.position.set(-0.25, 0.7, 1);
-    s.add(front);
+    this.front.position.set(-0.25, 0.7, 1);
+    s.add(this.hemi, this.front);
     this.sun.castShadow = !this.lowPower;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0006;
@@ -299,6 +329,16 @@ export class ZouipGame {
     if (world.id !== 'plage') s.add(new THREE.Mesh(makeIsland(world, R, r), look.toy({ plain: true, extra: { side: THREE.DoubleSide } })));
     // Painted in order on the ground, without depth: no flicker from high above.
     const { group: decor, ponds, bare, lawns } = makeGroundDecor(world, WORLD_RADIUS, r);
+    if (world.id === 'jardin' || world.id === 'neige') {
+      // Springs near the edge, falling into the clouds.
+      const falls = [1.15, 2.2, 3.9, 5.6].map((angle, i) => ({ angle: angle + (r() - 0.5) * 0.3, width: 5 + (i % 2) * 2.5 }));
+      for (const f of falls) {
+        const [x, z] = [Math.cos(f.angle) * (WORLD_RADIUS - 1), Math.sin(f.angle) * (WORLD_RADIUS - 1)];
+        ponds.push({ x, z, rx: f.width * 0.75, rz: f.width * 0.75 });
+        bare.push({ x, z, rx: f.width * 0.85, rz: f.width * 0.85 });
+      }
+      s.add(look.falls(falls, R));
+    }
     decor.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
@@ -351,8 +391,13 @@ export class ZouipGame {
 
     // Puffy clouds below and around the island.
     if (world.id !== 'plage') {
-      this.clouds = look.clouds(R, this.lowPower ? 16 : 34, r);
+      this.clouds = look.clouds(R, this.lowPower ? 36 : 96, r);
       s.add(this.clouds);
+    }
+    if (world.id !== 'espace') {
+      this.fireflies = look.flakes('#ffd84a', -0.012, 0.55);
+      s.add(this.fireflies.object);
+      this.makeBirds();
     }
   }
 
@@ -403,6 +448,49 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     const ribbon = look.ribbon(paint.lights[0] === '#ffffff' ? paint.beam : paint.lights[0]);
     this.scene.add(model.root, beam.cone, beam.spot, ribbon.mesh);
     return { model, beam, ribbon, halo, x: 0, z: 1.5, size: BEAM[1], vel: 0, tilt: new THREE.Vector2() };
+  }
+
+  /** Falling stars of the showers. */
+  private makeStars(): THREE.InstancedMesh {
+    const g = itemGeometry('p:star');
+    g.translate(0, -0.5, 0);
+    const m = new THREE.InstancedMesh(g, this.look.toy({ roughness: 0.25, extra: { emissive: '#ffb300', emissiveIntensity: 0.75 } }), 40);
+    m.frustumCulled = false;
+    m.visible = false;
+    this.scene.add(m);
+    return m;
+  }
+
+  /** The rings of a race: a golden hoop and a veil of light in it. */
+  private makeRings() {
+    const hoop = new THREE.TorusGeometry(1, 0.075, 14, 56);
+    const veil = new THREE.RingGeometry(0.72, 0.95, 48);
+    for (let i = 0; i < 8; i++) {
+      const c = PARTY[i % PARTY.length];
+      const m = new THREE.Mesh(hoop, this.look.lamp(c, 1.15));
+      const core = new THREE.Mesh(veil, new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, fog: false }));
+      core.renderOrder = 3;
+      m.add(core);
+      m.visible = false;
+      this.scene.add(m);
+      this.rings.push({ m, core, pop: 0 });
+    }
+  }
+
+  /** A few birds around the island; they sleep at night. */
+  private makeBirds() {
+    const n = this.lowPower ? 7 : 16;
+    const wing = (side: number) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.42, 0, 0, -0.3, side * 0.62, 0.02, 0, side * 1.25, 0, -0.42], 3));
+      g.setIndex(side > 0 ? [0, 2, 1, 2, 3, 1] : [0, 1, 2, 2, 1, 3]);
+      g.computeVertexNormals();
+      const m = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ color: '#ffffff', emissive: '#8fa6c8', emissiveIntensity: 0.4, side: THREE.DoubleSide }), n);
+      m.frustumCulled = false;
+      this.scene.add(m);
+      return m;
+    };
+    this.wings = [wing(-1), wing(1)];
   }
 
   private makeArrow(): THREE.Group {
@@ -651,6 +739,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
   private emit(force = false) {
     this.hudT = 0.1;
     const s = this.sim;
+    const gates = s.gates;
     const st: ZouipState = {
       phase: s.phase,
       level: s.level,
@@ -658,6 +747,9 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       energy: Math.round(s.energy * 20) / 20,
       mega: s.mega > 0,
       caught: s.caught,
+      rings: gates.filter((g) => !g.done).length,
+      ringN: gates.length,
+      stars: this.shower ? this.falling : -1,
       wish: s.wish ? { ...s.wish } : null,
       question: s.question,
       paused: this.paused,
@@ -759,13 +851,59 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
         this.waves.open(e.item.x, 0.3, e.item.z, R * 2.6, '#ffffff', 1.4, 1.6);
         this.sparks.emit(e.item.x, 0.4, e.item.z, now, { color: '#fff3dc', n: Math.round(50 * party), size: R * 0.32, speed: R * 1.4, ring: e.item.size * 0.45, flat: true, up: 1, life: 1.6, kind: 2 });
         break;
+      case 'sky':
+        // Up we go: the horizon, the first stars, and the islands of the sky.
+        a.fx('sky');
+        this.vista = 1;
+        this.shake = 0.7;
+        this.boom = 1;
+        PARTY.forEach((c, i) => this.waves.open(s0.x, 0.4 + i * 0.2, s0.z, R * (2 + i * 1.3), c, 1 + i * 0.25, 1.7));
+        this.confetti.burst(at(s0, R * 1.8), 120, R * 1.4, R * 2);
+        this.sparks.emit(s0.x, R * ALT, s0.z, now, { color: PARTY, n: Math.round(80 * party), size: R * 0.34, speed: R * 4, up: R * 1.4, gravity: R * 1.6, life: 1.8, kind: 1 });
+        break;
+      case 'race':
+        a.fx('wish');
+        if (!rig.busy) rig.cue('jump');
+        break;
+      case 'gate': {
+        a.gate(e.left);
+        // The one that was just passed is the closed one nearest to a saucer.
+        const g = this.sim.gates.map((q, i) => ({ ...q, i })).filter((q) => q.done && !this.rings[q.i].pop);
+        for (const q of g) {
+          this.rings[q.i].pop = 1;
+          this.waves.open(q.x, R * ALT, q.z, R * 2.2, PARTY[q.i % PARTY.length], 0.5, 1.5);
+          this.sparks.emit(q.x, R * ALT, q.z, now, { color: ['#ffffff', PARTY[q.i % PARTY.length]], n: Math.round(26 * party), size: R * 0.28, speed: R * 2.6, ring: R, up: R * 0.4, gravity: R, life: 0.9, kind: 1 });
+        }
+        break;
+      }
+      case 'racewon':
+        a.fx('right');
+        rig.cue('cheer');
+        this.boom = 0.6;
+        this.rings.forEach((q) => (q.pop = 1));
+        this.confetti.burst(at(s0, R * 1.5), 90, R * 1.4, R * 2.2);
+        break;
+      case 'shower':
+        this.shower = true;
+        this.falling = 0;
+        a.fx('gold');
+        if (!rig.busy) rig.cue('cheer');
+        break;
+      case 'star':
+        this.falling = e.count;
+        a.star(e.count);
+        this.sparks.emit(s0.x, R * 0.8, s0.z, now, { color: ['#ffd23f', '#fff6c9'], n: Math.round(10 * party), size: R * 0.3, speed: R * 2, up: R, gravity: R * 2, life: 0.7, kind: 1 });
+        break;
+      case 'showerend':
+        this.shower = false;
+        break;
       case 'home':
         a.fx('home');
         rig.cue('cheer');
         this.clearBubbles();
         this.boom = 1;
         this.confetti.burst(at(s0, R * 1.8), 140, R * 1.6, R * 2.4);
-        PARTY.slice(0, 4).forEach((c, i) => this.waves.open(s0.x, R * ALT, s0.z, R * (2 + i), c, 0.9 + i * 0.25, 1.8));
+        PARTY.slice(0, 4).forEach((c, i) => this.waves.open(s0.x, R * ALT, s0.z, R * (1.2 + i * 0.6), c, 0.9 + i * 0.25, 0.8));
         this.rainbow = makeRainbow(76);
         this.rainbow.position.set(0, -14, -86);
         this.scene.add(this.rainbow);
@@ -803,7 +941,8 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     if (b) d = Math.max(d, (Math.hypot(a.x - b.x, a.z - b.z) * 1.5 + R * 6) / Math.min(1, this.camera.aspect));
     // The three bubbles must fit, even on a narrow phone.
     if (this.sim.question) d = Math.max(d * 1.3, (R * 3) / (Math.tan((23 * Math.PI) / 180) * this.camera.aspect));
-    if (this.sim.phase !== 'fly') d = this.camera.aspect < 0.9 ? 190 : 150;
+    if (this.sim.gates.length) d *= 1.3;
+    if (this.sim.phase !== 'fly') d = this.camera.aspect < 0.9 ? 330 : 250;
     return d;
   }
 
@@ -818,7 +957,17 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       const s = sim.saucers[i];
       sh.x = s.px + (s.x - s.px) * mix;
       sh.z = s.pz + (s.z - s.pz) * mix;
+      if (sim.phase !== 'fly') {
+        // For the big fountain, the saucer comes back above the island.
+        const q = Math.min(1, this.homing);
+        const e = q * q * (3 - 2 * q);
+        sh.x *= 1 - e;
+        sh.z = sh.z * (1 - e) + 6 * e;
+        if (n > 1) sh.x += (i ? 20 : -20) * e;
+      }
     });
+    if (sim.phase !== 'fly') this.homing += dt / 2.4;
+    this.light(dt);
     const s0 = sim.saucers[0];
     const lead = this.ships[0];
     const cx = this.ships.reduce((v, s) => v + s.x, 0) / n;
@@ -842,7 +991,9 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     this.boom = Math.max(0, this.boom - dt * 1.8);
     if (this.opening < 1) this.opening = Math.min(1, this.opening + dt / OPENING);
     this.closing += ((sim.phase === 'end' ? 1 : 0) - this.closing) * (1 - Math.exp(-dt * 1.7));
-    const el = finale ? 0.6 : 0.78;
+    this.vista = Math.max(0, this.vista - dt / 4.2);
+    const wide = Math.sin(Math.min(1, this.vista) * Math.PI) ** 0.8 * motion;
+    const el = (finale ? 0.5 : 0.78) - wide * 0.52;
     // The close-up on Ziggy, blended in at the start and at the end.
     const op = 1 - this.opening;
     const near = Math.max(op * op * (3 - 2 * op), motion ? this.closing : 0);
@@ -850,7 +1001,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     const portrait = this.camera.aspect < 0.9;
     const closeD = lead.size * (portrait ? (this.closing > 0.01 ? 7.6 : 5.6) : this.closing > 0.01 ? 4.8 : 4.1);
     const mixTo = (a: number, b: number) => a + (b - a) * near;
-    const d = mixTo(this.camD, closeD);
+    const d = mixTo(this.camD * (1 + wide * 0.35), closeD);
     const e = mixTo(el, this.closing > 0.01 ? 0.3 : 0.2);
     const az = near * (this.closing > 0.01 ? Math.sin(this.t * 0.35) * 0.35 : 0.75 * op);
     const drop = this.closing > 0.01 ? (portrait ? 0.95 : -0.5) : -0.55;
@@ -867,14 +1018,16 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     const fov = 46 + (Math.sin(this.boom * Math.PI) * 5 + (sim.mega > 0 ? 4 : 0)) * motion;
     this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-dt * 10));
     this.camera.near = Math.max(0.15, d * 0.05);
-    this.camera.far = this.camD * 4 + 460;
+    this.camera.far = this.camD * 4 + 900;
     this.camera.updateProjectionMatrix();
     const fog = this.scene.fog as THREE.Fog;
     fog.near = this.camD * 1.6;
-    fog.far = this.camD * 4.5 + 140;
+    fog.far = this.camD * 4.5 + 240;
 
     const span = this.camD * 0.95;
-    this.sun.position.set(this.camT.x + span * 0.6, span * 1.25, this.camT.z + span * 0.75);
+// A low sun in the evening: long shadows.
+    const low = this.day.light.gold;
+    this.sun.position.set(this.camT.x + span * (0.6 + low * 0.55), span * (1.25 - low * 0.6), this.camT.z + span * (0.75 + low * 0.15));
     this.sun.target.position.copy(this.camT);
     const sc = this.sun.shadow.camera;
     if (!this.lowPower && Math.abs(sc.right - span) > span * 0.04) {
@@ -885,6 +1038,9 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     this.drawShips(dt, motion);
     this.drawItems(motion);
     this.drawBubbles(motion);
+    this.drawRings(dt, motion);
+    this.drawStars(motion);
+    this.drawBirds();
     this.drawArrow(motion);
     this.waves.update(dt);
     if (this.clouds) this.clouds.rotation.y += dt * 0.006 * motion;
@@ -898,13 +1054,15 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       // Fireworks behind the island while everybody flies home.
       this.partyAt = this.t + (this.lowPower ? 0.75 : 0.38);
       const c = PARTY[Math.floor(Math.random() * PARTY.length)];
-      const x = (Math.random() - 0.5) * 130;
-      const y = 26 + Math.random() * 34;
-      const z = -50 - Math.random() * 30;
-      this.sparks.emit(x, y, z, this.t, { color: [c, c, '#ffe9a8'], n: this.lowPower ? 22 : 54, size: 4.2, speed: 26, gravity: 9, life: 1.5, kind: 0 });
-      this.sparks.emit(x, y, z, this.t, { color: c, n: this.lowPower ? 6 : 14, size: 4, speed: 16, gravity: 8, life: 1.3, kind: 1 });
+      const x = (Math.random() - 0.5) * 240;
+      const y = 40 + Math.random() * 60;
+      const z = -70 - Math.random() * 60;
+      this.sparks.emit(x, y, z, this.t, { color: [c, c, '#ffe9a8'], n: this.lowPower ? 22 : 54, size: 7, speed: 42, gravity: 12, life: 1.5, kind: 0 });
+      this.sparks.emit(x, y, z, this.t, { color: c, n: this.lowPower ? 6 : 14, size: 6, speed: 26, gravity: 10, life: 1.3, kind: 1 });
     }
     this.flakes?.update(this.camT, this.camD, dt, motion);
+    const dark = this.day.light.night;
+    this.fireflies?.update(this.camT, this.camD, dt, motion, Math.max(0, dark - 0.25) * 0.9);
     this.meadow?.update(this.camT, this.camD);
     this.confetti.update(dt);
     this.drawZiggy(dt, motion);
@@ -936,7 +1094,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     this.ships.forEach((ship, i) => {
       const s = sim.saucers[i];
       // A springy growth.
-      const want = BEAM[sim.level] * (sim.mega > 0 ? 1.12 : 1);
+      const want = sim.phase === 'fly' ? BEAM[sim.level] * (sim.mega > 0 ? 1.12 : 1) : 17;
       const h = dt / 4;
       for (let q = 0; q < 4; q++) {
         ship.vel += ((want - ship.size) * 70 - ship.vel * 9) * h;
@@ -989,14 +1147,17 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       t: this.t,
       motion,
       tiny: sim.phase === 'fly' ? this.camD * 0.0065 : 0,
-      near: this.camD * (this.lowPower ? 0.03 : 0.024),
+      cam: this.camera.position,
+      near: 0.075,
+      mini: 0.02,
       margin: this.lowPower ? 0.75 : 1.4,
+      floor: this.opts.world.id === 'plage',
       ships: this.ships.map((s) => ({ x: s.x, z: s.z, hatch: s.size * (ALT - 0.4) })),
       planes: this.planes,
     });
-    if (sim.refresh()) this.bindMatrices();
+    if (sim.version !== this.bound) this.bindMatrices();
     for (const k of this.kinds) {
-      for (const [m, n] of [[k.mesh, sim.nearN[k.index]], [k.far, sim.farN[k.index]]] as const) {
+      for (const [m, n] of [[k.mesh, sim.nearN[k.index]], [k.far, sim.farN[k.index]], [k.mini, sim.miniN[k.index]]] as const) {
         m.count = n;
         m.visible = n > 0;
         if (n) m.instanceMatrix.needsUpdate = true;
@@ -1009,6 +1170,102 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     if (down.length) this.audio.fx('land');
     for (const d of down.slice(0, 6))
       if (d.size > 1.5) this.sparks.emit(d.x, 0.2, d.z, this.t, { color: '#ffffff', n: this.lowPower ? 4 : 8, size: d.size * 0.6, speed: d.size * 1.1, ring: d.size * 0.3, flat: true, life: 0.6, kind: 2 });
+  }
+
+  /** The hour of the day: morning on the island, evening, night in the sky, sunrise at the end. */
+  private light(dt: number) {
+    const { sim } = this;
+    const want = sim.phase === 'fly' ? dayOf(sim.level, sim.progress) : 1 + Math.min(1, sim.finaleT / (FINALE_TIME * 0.8));
+    // Never a jump: the light always glides.
+    this.dayT = sim.phase === 'fly' ? this.dayT + (want - this.dayT) * (1 - Math.exp(-dt * 0.55)) : Math.max(want, Math.min(1, this.dayT + dt * 0.5));
+    const L = this.day.at(this.dayT);
+    const u = this.shared;
+    u.uNight.value = L.night;
+    u.uGold.value = L.gold;
+    u.uSkyA.value.copy(L.skyA);
+    u.uSkyB.value.copy(L.skyB);
+    this.sun.color.copy(L.sun);
+    this.sun.intensity = 2.15 * L.sunPower;
+    this.hemi.intensity = this.hemiPower * L.hemi;
+    this.front.intensity = (this.look.rich ? 0.55 : 0.4) * (1 - L.night * 0.25);
+    this.front.color.set('#fff6ea').lerp(this.tint.set('#c9d6ff'), L.night);
+    (this.scene.fog as THREE.Fog).color.copy(L.fog);
+    this.scene.environmentIntensity = 0.24 * (1 - L.night * 0.45);
+  }
+
+  private drawRings(dt: number, motion: number) {
+    const gates = this.sim.gates;
+    const R = BEAM[this.sim.level];
+    const next = gates.findIndex((g) => !g.done);
+    this.rings.forEach((q, i) => {
+      const g = gates[i];
+      if (g && !g.done) {
+        q.pop = 0;
+        const to = gates[i + 1] ?? gates[i - 1];
+        q.m.visible = true;
+        q.m.position.set(g.x, R * ALT * (1 + 0.05 * Math.sin(this.t * 2 + i) * motion), g.z);
+        q.m.rotation.set(0, Math.atan2(to.x - g.x, to.z - g.z), this.t * 0.6 * motion);
+        q.m.scale.setScalar(R * 1.35 * (i === next ? 1.08 + 0.07 * Math.sin(this.t * 7) * motion : 1));
+        (q.core.material as THREE.MeshBasicMaterial).opacity = i === next ? 0.5 : 0.22;
+      } else if (q.m.visible) {
+        // It opens like a flower and is gone.
+        q.pop = Math.max(0.001, q.pop - dt * 3);
+        q.m.scale.setScalar(R * 1.35 * (1 + (1 - q.pop) * 0.7));
+        (q.core.material as THREE.MeshBasicMaterial).opacity = q.pop * 0.5;
+        if (q.pop <= 0.002) q.m.visible = false;
+      }
+    });
+  }
+
+  private drawStars(motion: number) {
+    const n = this.sim.starN;
+    this.stars.visible = n > 0;
+    if (!n) return;
+    const R = BEAM[this.sim.level];
+    const { o } = this;
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const s = this.sim.star(i, this.starTmp);
+      if (!s.seen) continue;
+      const lands = s.y <= 0;
+      o.position.set(s.x, (0.55 + s.y) * R + (lands ? Math.abs(Math.sin(this.t * 3 + i)) * R * 0.3 * motion : 0), s.z);
+      o.rotation.set(0.25, this.t * (lands ? 1.6 : 6) * (motion || 0.2) + i, 0);
+      o.scale.setScalar(R * (lands ? 0.75 + 0.08 * Math.sin(this.t * 6 + i) * motion : 0.75));
+      o.updateMatrix();
+      this.stars.setMatrixAt(k++, o.matrix);
+      // A tail of light while it falls.
+      if (!lands && Math.random() < (this.lowPower ? 0.1 : 0.3)) this.sparks.emit(s.x, (0.8 + s.y) * R, s.z, this.t, { color: ['#ffd23f', '#fff6c9'], n: 1, size: R * 0.5, speed: R * 0.2, life: 0.8 });
+    }
+    this.stars.count = k;
+    this.stars.visible = k > 0;
+    this.stars.instanceMatrix.needsUpdate = true;
+  }
+
+  private drawBirds() {
+    if (!this.wings) return;
+    const day = this.day.light.night < 0.6;
+    const { o } = this;
+    const [l, r] = this.wings;
+    l.visible = r.visible = day;
+    if (!day) return;
+    for (let i = 0; i < l.count; i++) {
+      // Two flocks that turn slowly around the island.
+      const team = i % 2;
+      const a = this.t * (team ? 0.07 : -0.055) + team * 2.6 + (i >> 1) * 0.055;
+      const d = 62 + team * 30 + ((i * 37) % 7) * 1.6;
+      const y = 17 + team * 7 + ((i * 13) % 5) * 1.3 + Math.sin(this.t * 0.8 + i) * 1.2;
+      const heading = team ? -a : -a + Math.PI;
+      const flap = Math.sin(this.t * 7 + i * 1.3) * 0.55 * (0.55 + 0.45 * Math.sin(this.t * 0.9 + i));
+      for (const [m, s] of [[l, -1], [r, 1]] as const) {
+        o.position.set(Math.cos(a) * d, y, Math.sin(a) * d);
+        o.rotation.set(0, heading, s * (0.12 + flap), 'YXZ');
+        o.scale.setScalar(1.7);
+        o.updateMatrix();
+        m.setMatrixAt(i, o.matrix);
+      }
+    }
+    o.rotation.order = 'XYZ';
+    l.instanceMatrix.needsUpdate = r.instanceMatrix.needsUpdate = true;
   }
 
   private drawBubbles(motion: number) {
@@ -1065,6 +1322,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     for (const k of this.kinds) {
       k.mesh.dispose();
       k.far.dispose();
+      k.mini.dispose();
     }
     this.blobs.dispose();
     disposeTree(this.scene);

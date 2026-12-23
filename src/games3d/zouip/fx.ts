@@ -16,6 +16,11 @@ export const makeShared = (world: ZouipWorld) => ({
   uBeam: { value: [new THREE.Vector4(0, 0, 1, 0), new THREE.Vector4(0, 0, 1, 0)] },
   uBeamColor: { value: new THREE.Color('#ffffff') },
   uRim: { value: new THREE.Color(world.id === 'espace' ? '#a58bff' : world.id === 'neige' ? '#cfe2ff' : '#fff3cf').multiplyScalar(world.id === 'espace' ? 0.55 : 0.32) },
+  /** The light of the day (`day.ts`): 0 day … 1 night, 0…1 golden evening, and the sky. */
+  uNight: { value: 0 },
+  uGold: { value: 0 },
+  uSkyA: { value: new THREE.Color(world.sky[0]) },
+  uSkyB: { value: new THREE.Color(world.sky[1]) },
   /** Shadows of the clouds that drift over the world. */
   uCloud: { value: world.id === 'espace' ? 0 : world.id === 'neige' ? 0.1 : 0.17 },
 });
@@ -39,6 +44,10 @@ export interface ToyOptions {
   ground?: boolean;
   /** Sways in the wind (grass). */
   wind?: boolean;
+  /** Loses light at night (the clouds). */
+  dim?: boolean;
+  /** Windows and lamps (`aLit` in the model) that shine at night. */
+  lit?: boolean;
   extra?: THREE.MeshStandardMaterialParameters;
 }
 
@@ -53,10 +62,11 @@ export function toyMaterial(o: ToyOptions): THREE.Material {
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, o.shared);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vZw; uniform float uTime;')
+      .replace('#include <common>', `#include <common>\nvarying vec3 vZw; uniform float uTime; ${o.lit ? 'attribute float aLit; varying float vLit;' : ''}`)
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+        ${o.lit ? 'vLit = aLit;' : ''}
         ${o.wind ? 'float zs = sin(uTime * 2.1 + instanceMatrix[3].x * 0.35 + instanceMatrix[3].z * 0.22); transformed.x += (0.10 + 0.13 * zs) * position.y; transformed.z += 0.07 * sin(uTime * 1.4 + instanceMatrix[3].z) * position.y;' : ''}`
       )
       .replace(
@@ -69,7 +79,7 @@ export function toyMaterial(o: ToyOptions): THREE.Material {
         vZw = (modelMatrix * zw).xyz;`
       );
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vZw; uniform float uTime; uniform vec4 uBeam[2]; uniform vec3 uBeamColor; uniform vec3 uRim; uniform float uCloud;\n${NOISE}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vZw; uniform float uTime; uniform vec4 uBeam[2]; uniform vec3 uBeamColor; uniform vec3 uRim; uniform float uCloud; uniform float uNight; uniform float uGold; ${o.lit ? 'varying float vLit;' : ''}\n${NOISE}`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -78,16 +88,20 @@ export function toyMaterial(o: ToyOptions): THREE.Material {
       .replace(
         '#include <opaque_fragment>',
         `float zc = zNoise(vZw.xz * 0.045 + uTime * vec2(0.035, 0.02)) * 0.7 + zNoise(vZw.xz * 0.12 + uTime * vec2(0.05, 0.03)) * 0.3;
-        outgoingLight *= 1.0 - uCloud * smoothstep(0.46, 0.72, zc);
-        ${o.ground ? '' : 'float zr = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 2.6); outgoingLight += uRim * zr * (0.35 + diffuseColor.rgb);'}
+        outgoingLight *= 1.0 - uCloud * (1.0 - 0.7 * uNight) * smoothstep(0.46, 0.72, zc);
+        ${o.dim ? 'outgoingLight *= mix(vec3(1.0), vec3(0.42, 0.46, 0.66), uNight);' : ''}
+        ${o.lit ? 'outgoingLight = mix(outgoingLight, mix(diffuseColor.rgb, vec3(1.0, 0.8, 0.4), 0.55) * 1.7, vLit * uNight * 0.92);' : ''}
+        ${o.ground ? '' : 'float zr = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 2.6); outgoingLight += mix(mix(uRim, vec3(0.75, 0.42, 0.18), uGold * 0.8), vec3(0.2, 0.32, 0.72), uNight) * zr * (0.35 + diffuseColor.rgb);'}
         for (int i = 0; i < 2; i++) {
           float zd = distance(vZw.xz, uBeam[i].xy) / uBeam[i].z;
-          outgoingLight += diffuseColor.rgb * uBeamColor * uBeam[i].w * (1.0 - smoothstep(0.7, 1.12, zd)) * 0.42;
+          outgoingLight += diffuseColor.rgb * uBeamColor * uBeam[i].w * (1.0 - smoothstep(0.7, 1.12, zd)) * (0.42 + 0.75 * uNight);
+          // At night the light spills around.
+          outgoingLight += diffuseColor.rgb * uBeamColor * uBeam[i].w * uNight * 0.35 / (1.0 + zd * zd * 0.55);
         }
         #include <opaque_fragment>`
       );
   };
-  m.customProgramCacheKey = () => `zouip-${o.ground ? 'g' : ''}${o.wind ? 'w' : ''}${o.varnish ? 'v' : ''}`;
+  m.customProgramCacheKey = () => `zouip-${o.lit ? 'l' : ''}${o.dim ? 'd' : ''}${o.ground ? 'g' : ''}${o.wind ? 'w' : ''}${o.varnish ? 'v' : ''}`;
   return m;
 }
 
@@ -135,23 +149,32 @@ export function makeSky(world: ZouipWorld, shared: Shared): THREE.Mesh {
       side: THREE.BackSide,
       depthWrite: false,
       depthTest: false,
-      uniforms: { uTime: shared.uTime, a: { value: new THREE.Color(world.sky[0]) }, b: { value: new THREE.Color(world.sky[1]) }, sun: { value: new THREE.Vector3(0.42, 0.1, -0.9).normalize() } },
+      uniforms: { uTime: shared.uTime, a: shared.uSkyA, b: shared.uSkyB, uNight: shared.uNight, uGold: shared.uGold, sun: { value: new THREE.Vector3(0.42, 0.1, -0.9).normalize() } },
       vertexShader: 'varying vec3 p; void main() { p = position; gl_Position = projectionMatrix * vec4(mat3(modelViewMatrix) * position, 1.0); gl_Position.z = gl_Position.w * 0.9999; }',
-      fragmentShader: `uniform float uTime; uniform vec3 a; uniform vec3 b; uniform vec3 sun; varying vec3 p; ${NOISE}
+      fragmentShader: `uniform float uTime; uniform float uNight; uniform float uGold; uniform vec3 a; uniform vec3 b; uniform vec3 sun; varying vec3 p; ${NOISE}
         void main() {
           vec3 d = normalize(p);
           vec3 c = mix(b, a, smoothstep(-0.42, 0.3, d.y));
-          ${
-            night
-              ? `float n = zNoise(d.xy * 4.0 + 3.0) * zNoise(d.zy * 7.0 + 9.0);
-          c += vec3(0.55, 0.16, 0.65) * n * 0.9 + vec3(0.05, 0.28, 0.5) * zNoise(d.xz * 5.0) * 0.35;
-          vec2 g = d.xy / (abs(d.z) + 0.35) * 42.0; vec2 id = floor(g); float h = zHash(id + (d.z > 0.0 ? 71.0 : 0.0));
-          float st = step(0.86, h) * smoothstep(0.24 * h, 0.0, length(fract(g) - 0.5 - (vec2(zHash(id + 5.0), zHash(id + 9.0)) - 0.5) * 0.5));
-          c += st * (0.6 + 0.4 * sin(uTime * 2.0 + h * 90.0)) * vec3(1.6, 1.5, 1.9);`
-              : `float s = max(dot(d, sun), 0.0);
+          // The sun, lower and wider in the evening, with its rays.
+          float day = 1.0 - uNight;
+          float s = max(dot(d, sun), 0.0);
           vec3 q = d - sun * s; float an = atan(q.y, q.x);
           float rays = 0.5 + 0.5 * sin(an * 9.0 + uTime * 0.12) * sin(an * 5.0 - uTime * 0.07);
-          c += vec3(1.0, 0.86, 0.56) * (pow(s, 6.0) * 0.2 * (0.6 + 0.6 * rays) + pow(s, 180.0) * 1.6);`
+          c += mix(vec3(1.0, 0.86, 0.56), vec3(1.0, 0.6, 0.28), uGold) * ${night ? '0.0' : '1.0'} * day * (pow(s, mix(6.0, 3.0, uGold)) * (0.2 + 0.3 * uGold) * (0.6 + 0.6 * rays) + pow(s, 180.0) * 1.6);
+          // The night: a milky way, stars that twinkle, a big moon${world.id === 'neige' ? ', northern lights' : ''}.
+          if (uNight > 0.02) {
+            float band = exp(-dot(d, normalize(vec3(0.5, 0.62, 0.35))) * dot(d, normalize(vec3(0.5, 0.62, 0.35))) * 10.2);
+            c += uNight * band * (vec3(0.42, 0.3, 0.75) * zNoise(d.xy * 5.0 + d.z * 3.0) + vec3(0.1, 0.35, 0.6) * zNoise(d.zy * 9.0)) * ${night ? '1.1' : '0.6'};
+            ${night ? 'c += uNight * vec3(0.55, 0.16, 0.65) * zNoise(d.xy * 4.0 + 3.0) * zNoise(d.zy * 7.0 + 9.0) * 0.8;' : ''}
+            for (int k = 0; k < 2; k++) {
+              vec2 g = d.xy / (abs(d.z) + 0.35) * (k == 0 ? 44.0 : 85.0); vec2 id = floor(g) + float(k) * 57.0; float h = zHash(id + (d.z > 0.0 ? 71.0 : 0.0));
+              float st = step(0.9, h) * smoothstep(0.17 * h, 0.0, length(fract(g) - 0.5 - (vec2(zHash(id + 5.0), zHash(id + 9.0)) - 0.5) * 0.5));
+              c += uNight * st * (0.6 + 0.4 * sin(uTime * 2.0 + h * 90.0)) * vec3(1.6, 1.5, 1.9);
+            }
+            vec3 mo = normalize(vec3(-0.5, 0.06, -0.86)); float m = dot(d, mo);
+            float disc = smoothstep(0.9972, 0.9977, m);
+            c = mix(c, vec3(1.25, 1.2, 1.0) * (0.86 + 0.2 * zNoise((d.xy - mo.xy) * 34.0)), disc * uNight) + vec3(0.6, 0.68, 1.0) * pow(max(m, 0.0), 40.0) * 0.3 * uNight;
+            ${world.id === 'neige' ? 'float au = zNoise(vec2(d.x * 3.0 + sin(d.y * 5.0 + uTime * 0.2), uTime * 0.1)); c += uNight * smoothstep(-0.35, 0.05, d.y) * smoothstep(0.55, 0.1, d.y) * pow(au, 2.0) * mix(vec3(0.1, 1.0, 0.6), vec3(0.6, 0.3, 1.0), smoothstep(-0.1, 0.35, d.y)) * 0.75;' : ''}
           }
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
@@ -176,17 +199,19 @@ export function cloudGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Sets the clouds around and under the island. */
+/** A sea of clouds under and around the island, wide enough for the flight in the sky. */
 export function placeClouds(mesh: THREE.InstancedMesh, radius: number, r: () => number): THREE.Group {
   const count = mesh.count;
   const o = new THREE.Object3D();
   for (let i = 0; i < count; i++) {
-    const a = (i / count) * Math.PI * 2 + r() * 0.3;
-    const d = radius + 12 + r() * r() * 70;
-    const s = 6 + r() * 9;
-    o.position.set(Math.cos(a) * d, -16 - r() * 16 + s * 0.4, Math.sin(a) * d);
+    // One third close to the shore, the others as far as the horizon.
+    const far = i % 3 > 0;
+    const a = i * 2.39996 + r() * 0.4;
+    const d = far ? radius + 40 + Math.sqrt((i + 1) / count) * 330 : radius + 12 + r() * 40;
+    const s = far ? 13 + r() * 22 : 6 + r() * 9;
+    o.position.set(Math.cos(a) * d, (far ? -34 : -18) - r() * 18 + s * 0.4, Math.sin(a) * d);
     o.rotation.y = r() * 6;
-    o.scale.set(s * (1 + r() * 0.5), s * 0.8, s);
+    o.scale.set(s * (1 + r() * 0.5), s * 0.7, s);
     o.updateMatrix();
     mesh.setMatrixAt(i, o.matrix);
   }
@@ -196,10 +221,66 @@ export function placeClouds(mesh: THREE.InstancedMesh, radius: number, r: () => 
   return g;
 }
 
+/** Water falling from the edge of the island into the clouds: x, z on the edge, width. */
+export interface Fall {
+  angle: number;
+  width: number;
+}
+export function fallGeometry(falls: Fall[], radius: number, height: number): THREE.BufferGeometry {
+  const geos = falls.map((f) => {
+    const g = new THREE.PlaneGeometry(f.width, 1, 6, 16);
+    const p = g.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      const v = 0.5 - p.getY(i); // 0 at the top
+      const x = p.getX(i) * (1 + v * 0.35);
+      // Over the lip, then straight down.
+      const out = radius + 0.6 + 4.2 * (1 - Math.exp(-v * 7));
+      p.setXYZ(i, x, 0.1 - v * v * height * 0.55 - v * height * 0.45, out);
+    }
+    return g.rotateY(-f.angle + Math.PI / 2);
+  });
+  const out = mergeGeometries(geos)!;
+  geos.forEach((g) => g.dispose());
+  return out;
+}
+export function makeFalls(falls: Fall[], radius: number, shared: Shared): THREE.Mesh {
+  const m = new THREE.Mesh(
+    fallGeometry(falls, radius, 46),
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: { uTime: shared.uTime, uNight: shared.uNight },
+      vertexShader: 'varying vec2 vU; void main() { vU = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `uniform float uTime; uniform float uNight; varying vec2 vU; ${NOISE}
+        void main() { float v = 1.0 - vU.y; float n = zNoise(vec2(vU.x * 9.0, v * 5.0 - uTime * 2.6)) * 0.6 + zNoise(vec2(vU.x * 24.0, v * 12.0 - uTime * 4.2)) * 0.4;
+          vec3 c = mix(vec3(0.25, 0.72, 0.95), vec3(1.0), smoothstep(0.42, 0.75, n + v * 0.25)) * mix(1.0, 0.55, uNight);
+          float a = smoothstep(0.0, 0.12, vU.x) * smoothstep(1.0, 0.88, vU.x) * smoothstep(1.0, 0.55, v) * (0.75 + 0.25 * n);
+          gl_FragColor = vec4(c, a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    })
+  );
+  m.renderOrder = 1;
+  return m;
+}
+
+/** One bird seen from far away: two wings that flap (`aWing` = −1 … 1 along the wings). */
+export function birdGeometry(): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.5, 0, 0, -0.35, 0.55, 0, -0.05, 1.15, 0, -0.45, 0, 0, 0.5, 0, 0, -0.35, -0.55, 0, -0.05, -1.15, 0, -0.45], 3));
+  g.setIndex([0, 2, 1, 2, 3, 1, 4, 5, 6, 6, 5, 7]);
+  g.computeVertexNormals();
+  return g;
+}
+
 /** Puffy 3D clouds (one draw call). */
 export function makeClouds(world: ZouipWorld, radius: number, count: number, r: () => number, shared: Shared): THREE.Group {
   const night = world.id === 'espace';
-  const mat = toyMaterial({ shared: { ...shared, uCloud: { value: 0 } }, shiny: false, extra: { color: night ? '#7a55d8' : '#ffffff', emissive: night ? '#3b1f86' : world.sky[1], emissiveIntensity: night ? 0.5 : 0.32, fog: false } });
+  const mat = toyMaterial({ shared: { ...shared, uCloud: { value: 0 } }, shiny: false, dim: !night, extra: { color: night ? '#7a55d8' : '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.32, fog: false } });
+  // They glow with the colour of the sky, whatever the hour.
+  (mat as THREE.MeshLambertMaterial).emissive = shared.uSkyB.value;
   return placeClouds(new THREE.InstancedMesh(cloudGeometry(), mat, count), radius, r);
 }
 
@@ -233,13 +314,13 @@ export function makeWater(ponds: Pond[], shared: Shared, colors: { deep: string;
     new THREE.ShaderMaterial({
       depthWrite: false,
       fog: true,
-      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), uTime: shared.uTime, uBeam: shared.uBeam, uBeamColor: shared.uBeamColor, deep: { value: new THREE.Color(colors.deep) }, light: { value: new THREE.Color(colors.light) }, uFoam: { value: opts.foam === false ? 0 : 1 }, uScale: { value: opts.scale ?? 1 }, uShore: { value: opts.shore ?? 1 } },
+      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), uTime: shared.uTime, uNight: shared.uNight, uGold: shared.uGold, uBeam: shared.uBeam, uBeamColor: shared.uBeamColor, deep: { value: new THREE.Color(colors.deep) }, light: { value: new THREE.Color(colors.light) }, uFoam: { value: opts.foam === false ? 0 : 1 }, uScale: { value: opts.scale ?? 1 }, uShore: { value: opts.shore ?? 1 } },
       vertexShader: `attribute float aEdge; varying float vE; varying vec3 vW;
         #include <fog_pars_vertex>
         void main() { vE = aEdge; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
         }`,
-      fragmentShader: `uniform float uTime; uniform vec3 deep; uniform vec3 light; uniform float uFoam; uniform float uShore; uniform float uScale; uniform vec4 uBeam[2]; uniform vec3 uBeamColor; varying float vE; varying vec3 vW; ${NOISE}
+      fragmentShader: `uniform float uTime; uniform vec3 deep; uniform vec3 light; uniform float uFoam; uniform float uShore; uniform float uNight; uniform float uGold; uniform float uScale; uniform vec4 uBeam[2]; uniform vec3 uBeamColor; varying float vE; varying vec3 vW; ${NOISE}
         #include <fog_pars_fragment>
         void main() {
           vec2 p = vW.xz * 0.55 * uScale;
@@ -254,6 +335,8 @@ export function makeWater(ponds: Pond[], shared: Shared, colors: { deep: string;
           c += glint * 1.6;
           float shore = 1.0 - (1.0 - vE) / uShore + 0.035 * sin(uTime * 1.4 + (vW.x + vW.z) * 1.3 * uScale) + 0.05 * zNoise(vW.xz * 1.6 * uScale);
           c = mix(c, vec3(1.0), uFoam * (smoothstep(0.93, 0.97, shore) + 0.45 * smoothstep(0.03, 0.0, abs(shore - 0.84))));
+          c *= mix(vec3(1.0), vec3(1.12, 0.86, 0.74), uGold * 0.6) * mix(vec3(1.0), vec3(0.3, 0.4, 0.66), uNight);
+          c += glint * uNight * 0.7;
           for (int i = 0; i < 2; i++) c += uBeamColor * uBeam[i].w * (1.0 - smoothstep(0.7, 1.1, distance(vW.xz, uBeam[i].xy) / uBeam[i].z)) * 0.22;
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>

@@ -48,6 +48,23 @@ impl Robot {
             let wrong = self.clumsy && first;
             return sim.bubbles.iter().find(|b| !b.gone && (b.value == answer) != wrong).map(|b| (b.x, b.z));
         }
+        // Rings and stars are fun: a child goes there when they are close.
+        if k == 0 {
+            if let Some(g) = sim.gates.iter().find(|g| !g.done) {
+                return Some((g.x, g.z));
+            }
+            let near = sim
+                .stars
+                .iter()
+                .filter(|q| !q.got && q.wait <= 0.0)
+                .map(|q| ((q.x - s.x).hypot(q.z - s.z), (q.x, q.z)))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((d, p)) = near {
+                if d < sim.beam() * 4.0 {
+                    return Some(p);
+                }
+            }
+        }
         let mate = sim.saucers[0];
         let power = sim.power();
         let sight = if self.skill >= 1.0 { f32::MAX } else { sim.beam() * 7.0 };

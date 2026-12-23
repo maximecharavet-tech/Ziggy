@@ -33,6 +33,8 @@ export class Zouip {
     jump(level: number): void;
     landing_n(): number;
     landings_ptr(): number;
+    mini_n_ptr(): number;
+    mini_ptr(): number;
     near_n_ptr(): number;
     near_ptr(): number;
     /**
@@ -72,6 +74,8 @@ export interface InitOutput {
     readonly zouip_jump: (a: number, b: number) => void;
     readonly zouip_landing_n: (a: number) => number;
     readonly zouip_landings_ptr: (a: number) => number;
+    readonly zouip_mini_n_ptr: (a: number) => number;
+    readonly zouip_mini_ptr: (a: number) => number;
     readonly zouip_near_n_ptr: (a: number) => number;
     readonly zouip_near_ptr: (a: number) => number;
     readonly zouip_new: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

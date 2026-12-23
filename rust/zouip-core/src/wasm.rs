@@ -33,7 +33,7 @@ impl Zouip {
             .chunks_exact(5)
             .take(64)
             .map(|k| Kind {
-                cls: (k[0] as u8).clamp(1, 7),
+                cls: (k[0] as u8).clamp(1, 10),
                 float: k[1],
                 foot: k[2],
                 alive: k[3] > 0.0,
@@ -50,7 +50,7 @@ impl Zouip {
             events: vec![0.0; EVENT * EVENTS],
             event_n: 0,
             io: vec![0.0; 64],
-            state: vec![0.0; 64],
+            state: vec![0.0; 288],
             landings: vec![0.0; 64 * 3],
         };
         z.publish();
@@ -115,6 +115,14 @@ impl Zouip {
                 Event::Giant { item } => [10.0, item as f32, 0.0, 0.0, 0.0],
                 Event::Home => [11.0, 0.0, 0.0, 0.0, 0.0],
                 Event::End => [12.0, 0.0, 0.0, 0.0, 0.0],
+                Event::Sky => [13.0, 0.0, 0.0, 0.0, 0.0],
+                Event::Race { n } => [14.0, n as f32, 0.0, 0.0, 0.0],
+                Event::Gate { left } => [15.0, left as f32, 0.0, 0.0, 0.0],
+                Event::RaceWon => [16.0, 0.0, 0.0, 0.0, 0.0],
+                Event::RaceGone => [17.0, 0.0, 0.0, 0.0, 0.0],
+                Event::Shower => [18.0, 0.0, 0.0, 0.0, 0.0],
+                Event::Star { count } => [19.0, count as f32, 0.0, 0.0, 0.0],
+                Event::ShowerEnd { count } => [20.0, count as f32, 0.0, 0.0, 0.0],
             };
             self.events[n * EVENT..(n + 1) * EVENT].copy_from_slice(&v);
             n += 1;
@@ -136,6 +144,9 @@ impl Zouip {
             tiny: v[2],
             near: v[3],
             margin: v[4],
+            floor: v[11] > 0.0,
+            mini: v[12],
+            cam: [v[13], v[14], v[15]],
             ships: [[v[5], v[6], v[7]], [v[8], v[9], v[10]]],
             planes,
         };
@@ -182,6 +193,17 @@ impl Zouip {
         for (i, q) in s.saucers.iter().enumerate() {
             o[24 + i * 7..31 + i * 7].copy_from_slice(&[q.x, q.z, q.vx, q.vz, q.px, q.pz, q.bump]);
         }
+        // Rings from 64 (count, then x, z, done), stars from 96 (count, then x, z, height, visible).
+        o[64] = s.gates.len() as f32;
+        for (i, g) in s.gates.iter().enumerate() {
+            o[65 + i * 3..68 + i * 3].copy_from_slice(&[g.x, g.z, f32::from(u8::from(g.done))]);
+        }
+        o[96] = s.stars.len() as f32;
+        for (i, q) in s.stars.iter().enumerate() {
+            let seen = f32::from(u8::from(!q.got && q.wait <= 0.0));
+            o[97 + i * 4..101 + i * 4].copy_from_slice(&[q.x, q.z, q.y, seen]);
+        }
+        o[90] = s.races_won as f32;
         for (i, b) in s.bubbles.iter().enumerate() {
             o[40 + i * 5..45 + i * 5].copy_from_slice(&[b.x, b.z, b.r, b.value as f32, f32::from(u8::from(b.gone))]);
         }
@@ -202,6 +224,12 @@ impl Zouip {
     }
     pub fn far_ptr(&self) -> *const f32 {
         self.drawing.far.as_ptr()
+    }
+    pub fn mini_ptr(&self) -> *const f32 {
+        self.drawing.mini.as_ptr()
+    }
+    pub fn mini_n_ptr(&self) -> *const u32 {
+        self.drawing.mini_n.as_ptr()
     }
     pub fn blobs_ptr(&self) -> *const f32 {
         self.drawing.blobs.as_ptr()
@@ -240,7 +268,7 @@ impl Zouip {
     }
     /// Tests and pictures only: jump to a level.
     pub fn jump(&mut self, level: u32) {
-        self.sim.level = (level as usize).clamp(1, 7);
+        self.sim.level = (level as usize).clamp(1, 10);
         self.sim.fill = 0.0;
         self.publish();
     }

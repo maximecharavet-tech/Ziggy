@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type { ZouipWorld } from './catalog';
-import type { Pond, Shared, SparkOptions, ToyOptions } from './fx';
+import type { Fall, Pond, Shared, SparkOptions, ToyOptions } from './fx';
 import type { BareSpot } from './models';
 
 /**
@@ -25,8 +25,11 @@ export interface Look {
   waves(): { group: THREE.Group; open(x: number, y: number, z: number, radius: number, color: THREE.ColorRepresentation, dur?: number, power?: number): void; update(dt: number): void };
   beam(color: string): BeamFx;
   ribbon(color: string): { mesh: THREE.Object3D; update(head: THREE.Vector3, width: number, power: number, mega: number, dt: number): void };
+  /** Water that falls from the edge of the island. */
+  falls(falls: Fall[], radius: number): THREE.Mesh;
   halo(at: number[], colors: number[]): { object: THREE.Object3D; size(world: number): void };
-  flakes(color: string, fall: number): { object: THREE.Object3D; update(center: THREE.Vector3, span: number, dt: number, motion: number): void };
+  /** Snow, floating lights, fireflies. `strength` 0–1 fades them. */
+  flakes(color: string, fall: number, size?: number): { object: THREE.Object3D; update(center: THREE.Vector3, span: number, dt: number, motion: number, strength?: number): void };
   /** Real grass (WebGPU only). */
   meadow?(bare: BareSpot[], lawns: BareSpot[] | null): { object: THREE.Object3D; update(center: THREE.Vector3, span: number): void };
   /** Reflections for the toys and for Ziggy's felt. */

@@ -14,11 +14,12 @@ import { makeQuestion, type Band, type Question } from './questions';
 type Glue = typeof import('./wasm/zouip_core.js');
 type Raw = InstanceType<Glue['Zouip']>;
 
-export const MAX_LEVEL = 7;
+/** Levels 1–7 on the island, 8–10 in the sky. */
+export const MAX_LEVEL = 10;
 export const WORLD_RADIUS = 78;
-export const FINALE_TIME = 8.5;
+export const FINALE_TIME = 12;
 /** Beam radius on the ground, by saucer level (same table in rust/zouip-core/src/world.rs, checked by a test). */
-export const BEAM = [0, 1.25, 1.9, 2.9, 4.4, 6.7, 10, 15];
+export const BEAM = [0, 1.25, 1.9, 2.9, 4.4, 6.7, 10, 15, 21, 29, 40];
 
 export const NODE_WASM_PATH = 'src/games3d/zouip/wasm/zouip_core_bg.wasm';
 
@@ -87,6 +88,15 @@ export type ZouipEvent =
   | { kind: 'megaready' }
   | { kind: 'mega' }
   | { kind: 'giant'; item: Thing }
+  /** The giant of the island is aboard: up into the sky. */
+  | { kind: 'sky' }
+  | { kind: 'race'; n: number }
+  | { kind: 'gate'; left: number }
+  | { kind: 'racewon' }
+  | { kind: 'racegone' }
+  | { kind: 'shower' }
+  | { kind: 'star'; count: number }
+  | { kind: 'showerend'; count: number }
   | { kind: 'home' }
   | { kind: 'end' };
 
@@ -116,10 +126,14 @@ export interface ZouipOptions {
 export interface ZouipView {
   t: number;
   motion: number;
-  /** Things smaller than this are not drawn; smaller than `near`, drawn with the simple model. */
+  /** Things smaller than this are not drawn. `near`, `mini`: how big one must look (size ÷ distance) for its full or simple model. */
   tiny: number;
+  cam: { x: number; y: number; z: number };
   near: number;
+  mini: number;
   margin: number;
+  /** Something under the sky catches shadows too (the sea). */
+  floor?: boolean;
   ships: readonly { x: number; z: number; hatch: number }[];
   /** 24 numbers: the six planes of the view. */
   planes: ArrayLike<number>;
@@ -137,9 +151,13 @@ export class ZouipSim {
   /** Matrices (16 numbers each) over the wasm memory; `first[k]`…`first[k + 1]` belong to kind k. */
   near!: Float32Array;
   far!: Float32Array;
+  mini!: Float32Array;
   blobs!: Float32Array;
   nearN!: Uint32Array;
   farN!: Uint32Array;
+  miniN!: Uint32Array;
+  /** Changes each time the views are made again: whoever keeps one must take the new one. */
+  version = 0;
   readonly first: number[];
   private raw: Raw;
   private io!: Float32Array;
@@ -160,23 +178,25 @@ export class ZouipSim {
     this.read();
   }
 
-  /** The views over the wasm memory (made again if it ever grows). True when they changed. */
-  refresh(): boolean {
+  /** The views over the wasm memory, made again if it ever grows (`version` tells). */
+  private refresh() {
     const b = memory!.buffer;
-    if (b === this.buffer) return false;
+    if (b === this.buffer) return;
     this.buffer = b;
+    this.version++;
     const r = this.raw;
     const f = (p: number, n: number) => new Float32Array(b, p, n);
     this.io = f(r.io_ptr(), 64);
-    this.s = f(r.state_ptr(), 64);
+    this.s = f(r.state_ptr(), 288);
     this.ev = f(r.events_ptr(), 5 * 512);
     this.land = f(r.landings_ptr(), 64 * 3);
     this.near = f(r.near_ptr(), this.count * 16);
     this.far = f(r.far_ptr(), this.count * 16);
+    this.mini = f(r.mini_ptr(), this.count * 16);
+    this.miniN = new Uint32Array(b, r.mini_n_ptr(), this.world.items.length);
     this.blobs = f(r.blobs_ptr(), this.count * 16);
     this.nearN = new Uint32Array(b, r.near_n_ptr(), this.world.items.length);
     this.farN = new Uint32Array(b, r.far_n_ptr(), this.world.items.length);
-    return true;
   }
 
   private read() {
@@ -239,6 +259,23 @@ export class ZouipSim {
       const o = 40 + i * 5;
       return { x: this.s[o], z: this.s[o + 1], r: this.s[o + 2], value: this.s[o + 3], gone: this.s[o + 4] > 0 };
     });
+  }
+
+  /** Rings of the race still open. */
+  get gates(): { x: number; z: number; done: boolean }[] {
+    return Array.from({ length: this.s[64] }, (_, i) => ({ x: this.s[65 + i * 3], z: this.s[66 + i * 3], done: this.s[67 + i * 3] > 0 }));
+  }
+  /** Falling stars: numbers over the memory (x, z, height in beam radii, visible), `starN` of them. */
+  get starN(): number {
+    return this.s[96];
+  }
+  star(i: number, out: { x: number; z: number; y: number; seen: boolean }) {
+    const o = 97 + i * 4;
+    out.x = this.s[o];
+    out.z = this.s[o + 1];
+    out.y = this.s[o + 2];
+    out.seen = this.s[o + 3] > 0;
+    return out;
   }
 
   /** `n` steps of 1/60 s. */
@@ -318,6 +355,30 @@ export class ZouipSim {
           this.question = null;
           out.push({ kind: 'home' });
           break;
+        case 13:
+          out.push({ kind: 'sky' });
+          break;
+        case 14:
+          out.push({ kind: 'race', n: a });
+          break;
+        case 15:
+          out.push({ kind: 'gate', left: a });
+          break;
+        case 16:
+          out.push({ kind: 'racewon' });
+          break;
+        case 17:
+          out.push({ kind: 'racegone' });
+          break;
+        case 18:
+          out.push({ kind: 'shower' });
+          break;
+        case 19:
+          out.push({ kind: 'star', count: a });
+          break;
+        case 20:
+          out.push({ kind: 'showerend', count: a });
+          break;
         default:
           out.push({ kind: 'end' });
       }
@@ -339,8 +400,14 @@ export class ZouipSim {
       io[6 + i * 3] = s.z;
       io[7 + i * 3] = s.hatch;
     }
+    io[11] = v.floor ? 1 : 0;
+    io[12] = v.mini;
+    io[13] = v.cam.x;
+    io[14] = v.cam.y;
+    io[15] = v.cam.z;
     for (let i = 0; i < 24; i++) io[16 + i] = v.planes[i];
     this.raw.draw();
+    this.refresh();
     return this.raw.blob_n();
   }
   /** Things that touched the ground during the last `draw`, on their way home. */

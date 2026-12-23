@@ -155,11 +155,35 @@ export class ZouipAudio {
     }
   }
 
-  fx(k: 'toobig' | 'grow' | 'wish' | 'right' | 'wrong' | 'ready' | 'mega' | 'giant' | 'home' | 'land' | 'found' | 'gold') {
+  /** Rings climb a scale, one note each. */
+  gate(left: number) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const n = 8 - left;
+    this.tone(hz(12 + scale(n)), t, 0.4, 'triangle', 0.16);
+    this.tone(hz(24 + scale(n)), t + 0.05, 0.5, 'sine', 0.09);
+    this.hiss(t, 0.35, 900, 4500, 0.08);
+  }
+  star(count: number) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.tone(hz(24 + scale(count % 10)), t, 0.45, 'sine', 0.12);
+    this.tone(hz(36 + scale(count % 10)), t + 0.03, 0.3, 'sine', 0.04);
+  }
+
+  fx(k: 'sky' | 'toobig' | 'grow' | 'wish' | 'right' | 'wrong' | 'ready' | 'mega' | 'giant' | 'home' | 'land' | 'found' | 'gold') {
     const ctx = this.ensure();
     if (!ctx) return;
     const t = ctx.currentTime;
     switch (k) {
+      case 'sky':
+        // A long, wide rise.
+        [0, 7, 12, 16, 19, 24, 28, 31].forEach((n, i) => this.tone(hz(n), t + i * 0.16, 1.6, 'triangle', 0.09));
+        this.tone(55, t, 2.6, 'sine', 0.24, 220);
+        this.hiss(t, 2.4, 200, 6000, 0.13);
+        break;
       case 'toobig':
         this.tone(140, t, 0.28, 'sine', 0.14, 210);
         break;

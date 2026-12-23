@@ -12,7 +12,7 @@ beforeAll(async () => {
 const BANDS: Band[] = ['little', 'middle', 'big'];
 const PLANES = Array.from({ length: 24 }, (_, i) => (i % 4 === 3 ? 1 : 0)); // sees everything
 
-function fly(sim: ZouipSim, seconds = 500): ZouipEvent[] {
+function fly(sim: ZouipSim, seconds = 1200): ZouipEvent[] {
   const out: ZouipEvent[] = [];
   for (let i = 0; i < seconds * 2 && sim.phase !== 'end'; i++) {
     sim.auto(30);
@@ -29,8 +29,8 @@ describe('Zouip catalogue', () => {
     expect(ALBUM_TOTAL).toBe(ids.length);
     for (const w of WORLDS) {
       expect(w.items.length).toBeLessThanOrEqual(64);
-      for (let c = 1; c <= 7; c++) expect(w.items.filter((i) => i.cls === c && !i.golden).length, `${w.id} ${c}`).toBeGreaterThanOrEqual(c === 7 ? 1 : 2);
-      expect(w.items.filter((i) => i.cls === 7)).toHaveLength(1);
+      for (let c = 1; c <= 10; c++) expect(w.items.filter((i) => i.cls === c && !i.golden).length, `${w.id} ${c}`).toBeGreaterThanOrEqual(c === 7 || c === 10 ? 1 : 2);
+      for (const giant of [7, 10]) expect(w.items.filter((i) => i.cls === giant)).toHaveLength(1);
       expect(w.items.filter((i) => i.golden)).toHaveLength(1);
       for (const i of w.items) for (const l of [i.one, i.many]) expect(l.fr && l.en).toBeTruthy();
     }
@@ -61,14 +61,19 @@ describe('Zouip engine (WebAssembly)', () => {
       const n = (k: ZouipEvent['kind']) => ev.filter((e) => e.kind === k).length;
       expect(sim.phase, `${band} at ${sim.time.toFixed(0)} s, level ${sim.level}`).toBe('end');
       expect(n('grow')).toBe(MAX_LEVEL - 1);
-      expect(n('question')).toBe(3);
-      expect(n('right')).toBe(3);
-      expect(n('giant')).toBe(1);
+      expect(n('question')).toBeGreaterThanOrEqual(5);
+      expect(n('right')).toBe(n('question'));
+      expect(n('giant')).toBe(2);
+      expect(n('sky')).toBe(1);
+      expect(n('race')).toBe(2);
+      expect(n('racewon')).toBeGreaterThanOrEqual(1);
+      expect(n('shower')).toBe(3);
+      expect(n('star')).toBeGreaterThan(10);
       expect(n('zouip')).toBe(sim.caught);
       const r = sim.result();
-      expect(r.total).toBe(3);
+      expect(r.total).toBe(n('right'));
       expect(r.mistakes > 0).toBe(band === 'middle');
-      expect(sim.album.has(WORLDS[w].items.find((i) => i.cls === 7)!.id)).toBe(true);
+      expect(sim.album.has(WORLDS[w].items.find((i) => i.cls === 10)!.id)).toBe(true);
       sim.dispose();
     }
   });
@@ -94,24 +99,37 @@ describe('Zouip engine (WebAssembly)', () => {
 
   it('gives one matrix per visible thing, in the place of its kind', () => {
     const sim = make(1);
-    const blobs = sim.draw({ t: 1, motion: 1, tiny: 0, near: 2, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES });
+    const blobs = sim.draw({ t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, near: 0.05, mini: 0.02, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES });
     const sum = (a: Uint32Array) => a.reduce((n, v) => n + v, 0);
-    expect(sum(sim.nearN) + sum(sim.farN)).toBe(sim.count);
+    expect(sum(sim.nearN) + sum(sim.farN) + sum(sim.miniN)).toBe(sim.count);
     expect(blobs).toBeGreaterThan(sim.count * 0.8);
     expect(sim.first.at(-1)).toBe(sim.count);
     const k = sim.nearN.findIndex((n) => n > 0);
     const m = sim.near.subarray(sim.first[k] * 16, sim.first[k] * 16 + 16);
     expect(m[15]).toBe(1);
-    expect(Math.hypot(m[0], m[1], m[2])).toBeGreaterThan(1.5);
+    // Full model: it looks big from the camera.
+    expect(Math.hypot(m[4], m[5], m[6]) / Math.hypot(m[12], m[13] - 2, m[14])).toBeGreaterThan(0.035);
     // A view that sees nothing draws nothing.
-    sim.draw({ t: 1, motion: 1, tiny: 0, near: 2, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES.map((v) => -v * 1000) });
-    expect(sum(sim.nearN) + sum(sim.farN)).toBe(0);
+    sim.draw({ t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, near: 0.05, mini: 0.02, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES.map((v) => -v * 1000) });
+    expect(sum(sim.nearN) + sum(sim.farN) + sum(sim.miniN)).toBe(0);
     sim.dispose();
+  });
+
+  it('keeps its views when the memory of the engine grows', () => {
+    const sim = make(0);
+    const before = sim.version;
+    // Other flights fill the memory: it has to grow.
+    const others = Array.from({ length: 24 }, (_, i) => make(i % 5, { seed: i }));
+    sim.step(1, [{ dx: 1, dz: 0 }]);
+    expect(sim.version).toBeGreaterThan(before);
+    expect(sim.near.length).toBe(sim.count * 16);
+    expect(sim.level).toBe(1);
+    [sim, ...others].forEach((s) => s.dispose());
   });
 
   it('one step and one picture take a tiny part of an image', () => {
     const sim = make(0, { players: 2 });
-    const view = { t: 1, motion: 1, tiny: 0, near: 2, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES };
+    const view = { t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, near: 0.05, mini: 0.02, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES };
     for (let i = 0; i < 300; i++) sim.step(1, [{ dx: 1, dz: 0 }]);
     const t0 = performance.now();
     for (let i = 0; i < 600; i++) {

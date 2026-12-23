@@ -4,27 +4,43 @@
 use crate::rng::Rng;
 use std::f32::consts::TAU;
 
-pub const MAX_LEVEL: usize = 7;
+/// Levels 1–7 on the island, 8–10 in the sky around it.
+pub const MAX_LEVEL: usize = 10;
+/// Lifting this class opens the sky.
+pub const ISLAND_GIANT: u8 = 7;
+/// Lifting this one brings everybody home.
+pub const SKY_GIANT: u8 = 10;
 pub const WORLD_RADIUS: f32 = 78.0;
-/// Beam radius on the ground, by saucer level (1…7).
-pub const BEAM: [f32; 8] = [0.0, 1.25, 1.9, 2.9, 4.4, 6.7, 10.0, 15.0];
+/// Beam radius on the ground, by saucer level.
+pub const BEAM: [f32; 11] = [0.0, 1.25, 1.9, 2.9, 4.4, 6.7, 10.0, 15.0, 21.0, 29.0, 40.0];
 /// Height of a thing, by size class.
-pub const SIZE: [f32; 8] = [0.0, 0.75, 1.15, 1.8, 2.8, 4.6, 7.6, 15.0];
+pub const SIZE: [f32; 11] = [0.0, 0.75, 1.15, 1.8, 2.8, 4.6, 7.6, 15.0, 22.0, 32.0, 62.0];
 /// What a thing is worth, by class.
-pub const POINTS: [f32; 8] = [0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 0.0];
-/// How many things of each class an island holds.
-pub const COUNT: [usize; 8] = [0, 140, 112, 80, 44, 27, 14, 1];
+pub const POINTS: [f32; 11] = [0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 0.0, 64.0, 128.0, 0.0];
+/// How many things of each class a world holds.
+pub const COUNT: [usize; 11] = [0, 230, 185, 130, 78, 48, 24, 1, 24, 17, 1];
 /// Points to lift before growing from level n to n + 1.
-pub const NEED: [f32; 7] = [0.0, 28.0, 78.0, 158.0, 226.0, 280.0, 300.0];
+pub const NEED: [f32; 11] = [0.0, 85.0, 205.0, 340.0, 440.0, 530.0, 540.0, f32::MAX, 960.0, 1300.0, f32::MAX];
 /// How far a saucer may go, by level: a small one stays where the small things are.
-pub const ROAM: [f32; 8] = [0.0, 31.0, 41.0, 55.0, 67.0, 77.0, 77.0, 77.0];
+pub const ROAM: [f32; 11] = [0.0, 31.0, 41.0, 55.0, 67.0, 77.0, 77.0, 77.0, 172.0, 248.0, 310.0];
 /// Things are spread between these distances from the start, by class.
-const RING: [(f32, f32); 8] =
-    [(0.0, 0.0), (2.4, 27.0), (4.0, 37.0), (8.0, 51.0), (14.0, 64.0), (24.0, 71.0), (36.0, 72.0), (58.0, 58.0)];
+const RING: [(f32, f32); 11] = [
+    (0.0, 0.0),
+    (2.4, 28.0),
+    (4.0, 38.0),
+    (8.0, 52.0),
+    (14.0, 65.0),
+    (24.0, 71.0),
+    (36.0, 72.0),
+    (58.0, 58.0),
+    (112.0, 168.0),
+    (150.0, 244.0),
+    (292.0, 292.0),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kind {
-    /// Size class 1…7 (7 = the giant).
+    /// Size class 1…10 (7 and 10 are the giants).
     pub cls: u8,
     /// Floats at this height (in sizes).
     pub float: f32,
@@ -86,14 +102,16 @@ struct Filler {
 
 impl Filler {
     fn free(&self, x: f32, z: f32, size: f32) -> bool {
-        (x * x + z * z).sqrt() < WORLD_RADIUS - size * 0.4
+        let d = (x * x + z * z).sqrt();
+        let edge = if size > 18.0 { 300.0 } else { WORLD_RADIUS };
+        d < edge - size * 0.4
             && self.items.iter().all(|o| ((o.hx - x).powi(2) + (o.hz - z).powi(2)).sqrt() > (o.size + size) * 0.46)
     }
 
     fn put(&mut self, kinds: &[Kind], k: usize, x: f32, z: f32, r: &mut Rng) -> bool {
         let cls = kinds[k].cls;
-        let size = SIZE[cls as usize] * if cls == 7 { 1.0 } else { r.range(0.9, 1.1) };
-        if cls < 7 && !self.free(x, z, size) {
+        let size = SIZE[cls as usize] * if cls == ISLAND_GIANT || cls == SKY_GIANT { 1.0 } else { r.range(0.9, 1.1) };
+        if cls != ISLAND_GIANT && cls != SKY_GIANT && !self.free(x, z, size) {
             return false;
         }
         let yaw = r.unit() * TAU;
@@ -132,7 +150,7 @@ impl Filler {
 pub fn populate(kinds: &[Kind], r: &mut Rng) -> Vec<Item> {
     let mut f = Filler { items: Vec::with_capacity(COUNT.iter().sum::<usize>() + 16) };
     // Biggest first: the small ones fill the gaps.
-    for cls in (1..=7u8).rev() {
+    for cls in (1..=SKY_GIANT).rev() {
         let types: Vec<usize> = (0..kinds.len()).filter(|&k| kinds[k].cls == cls && !kinds[k].golden).collect();
         if types.is_empty() {
             continue;

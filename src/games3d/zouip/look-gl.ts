@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { createRenderer, glowMat, glowTex, studioEnvironment } from '../kit/look';
 import type { ZouipWorld } from './catalog';
-import { Ribbon, Sparks, Waves, makeBeam, makeClouds, makeShared, makeSky, makeWater, toyMaterial, worldEnvironment, type Beam } from './fx';
+import { Ribbon, Sparks, Waves, makeBeam, makeClouds, makeFalls, makeShared, makeSky, makeWater, toyMaterial, worldEnvironment, type Beam } from './fx';
 import type { Look } from './look';
 
 /** The WebGL 2 look: every device since about 2017. `rich` = reflections, shadows, denser effects. */
@@ -44,7 +44,8 @@ export function makeGlLook(canvas: HTMLCanvasElement, world: ZouipWorld, rich: b
       p.renderOrder = 6;
       return { object: p, size: (v) => void (m.size = v) };
     },
-    flakes: (color, fall) => {
+    falls: (falls, radius) => makeFalls(falls, radius, shared),
+    flakes: (color, fall, size = 1) => {
       const count = rich ? 600 : 260;
       const p = new Float32Array(count * 3);
       for (let i = 0; i < count; i++) p.set([(Math.random() - 0.5) * 2, Math.random(), (Math.random() - 0.5) * 2], i * 3);
@@ -57,10 +58,13 @@ export function makeGlLook(canvas: HTMLCanvasElement, world: ZouipWorld, rich: b
       o.renderOrder = 5;
       return {
         object: o,
-        update(center, span, dt, motion) {
+        update(center, span, dt, motion, strength = 1) {
+          o.visible = strength > 0.02;
+          m.opacity = strength;
+          if (!o.visible) return;
           o.scale.setScalar(span);
           o.position.set(center.x, 0, center.z);
-          m.size = span * 0.02;
+          m.size = span * 0.02 * size;
           if (!motion) return;
           for (let i = 0; i < count; i++) pos.setY(i, (pos.getY(i) - fall * dt + 1) % 1);
           pos.needsUpdate = true;

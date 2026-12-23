@@ -1,8 +1,9 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import type { ZouipWorld } from './catalog';
-import { cloudGeometry, makeShared, placeClouds, waterGeometry, type Shared, type SparkOptions } from './fx';
+import { cloudGeometry, fallGeometry, makeShared, placeClouds, waterGeometry, type Shared, type SparkOptions } from './fx';
 import type { Look } from './look';
 import type { BareSpot } from './models';
 
@@ -12,7 +13,7 @@ import type { BareSpot } from './models';
 type N = any;
 const {
   Fn, If, abs, atan, attribute, cameraProjectionMatrix, cameraViewMatrix, clamp, color: colorNode, cos, diffuseColor, dot, exp, float, floor, fract, hash,
-    instanceIndex, instancedArray, instancedBufferAttribute, length, max, min, mix, modelWorldMatrix, mx_noise_float, normalView, normalize, output, 
+    instanceIndex, instancedArray, instancedBufferAttribute, length, max, min, mix, modelWorldMatrix, mrt, mx_noise_float, normalView, normalize, output, emissive, pass, 
   positionGeometry,   positionLocal, positionViewDirection, positionWorld, pow, select, sin, smoothstep, step, texture, transformNormalToView, uint, uniform, uv, vec2, vec3,
   vec4,
 } = TSL as unknown as Record<string, any>;
@@ -21,8 +22,7 @@ const {
  * The WebGPU look, for recent devices: the same world as `look-gl.ts`, plus
  * what only the new graphics interface can do — thousands of sparks with real
  * physics computed on the chip, and a meadow of blades that lie down under
- * the saucer. (No full-screen glow: lamps, sparks and beam carry their own;
- * it is lighter, and the colours stay pure.)
+ * the saucer, with its flowers, and a glow made only from what shines.
  */
 
 /** Smooth noise 0–1. */
@@ -57,12 +57,19 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
   const beamColor: N = uniform(base.uBeamColor.value);
   const rim: N = uniform(base.uRim.value);
   const cloud: N = uniform(base.uCloud.value);
-  const shared: Shared = { uTime: time, uBeam: { value: beam.map((b) => b.value) }, uBeamColor: beamColor, uRim: rim, uCloud: cloud };
+  const night: N = uniform(0);
+  const gold: N = uniform(0);
+  const skyA: N = uniform(base.uSkyA.value);
+  const skyB: N = uniform(base.uSkyB.value);
+  const shared: Shared = {
+    uNight: night, uGold: gold, uSkyA: skyA, uSkyB: skyB, uTime: time, uBeam: { value: beam.map((b) => b.value) }, uBeamColor: beamColor, uRim: rim, uCloud: cloud };
 
   const beamLight = (soft: number): N => beam.reduce((sum: N, b: N) => sum.add(b.w.mul(float(1).sub(smoothstep(0.7, 1.12, length(positionWorld.xz.sub(b.xy)).div(b.z))))), float(0)).mul(soft);
+  /** The light of the beam, also spilling around at night. */
+  const beamOn = (soft: number): N => beamLight(soft).mul(night.mul(1.8).add(1)).add(beam.reduce((sum: N, b: N) => sum.add(b.w.div(length(positionWorld.xz.sub(b.xy)).div(b.z).pow(2).mul(0.55).add(1))), float(0)).mul(night).mul(0.35));
   const cloudShade = (k: N): N => {
     const n = noise(positionWorld.xz.mul(0.045).add(time.mul(vec2(0.035, 0.02)))).mul(0.7).add(noise(positionWorld.xz.mul(0.12).add(time.mul(vec2(0.05, 0.03)))).mul(0.3));
-    return float(1).sub(k.mul(smoothstep(0.46, 0.72, n)));
+    return float(1).sub(k.mul(float(1).sub(night.mul(0.7))).mul(smoothstep(0.46, 0.72, n)));
   };
 
   const trash: { dispose(): void }[] = [];
@@ -87,19 +94,29 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
       m.positionNode = positionLocal.add(vec3(s.mul(0.13).add(0.1), 0, s.mul(0.05)).mul(positionGeometry.y));
     }
     let lit: N = o.still ? output.rgb : output.rgb.mul(cloudShade(cloud));
-    if (!o.ground) lit = lit.add(rim.mul(pow(float(1).sub(clamp(dot(normalView, positionViewDirection), 0, 1)), 2.6)).mul(diffuseColor.rgb.add(0.35)));
-    if (!o.still) lit = lit.add(diffuseColor.rgb.mul(beamColor).mul(beamLight(0.42)));
+    if (o.dim) lit = lit.mul(mix(vec3(1), vec3(0.42, 0.46, 0.66), night));
+    let shine: N = vec3(0);
+    if (o.lit) {
+      const w: N = attribute('aLit', 'float');
+      const warm = mix(diffuseColor.rgb, vec3(1, 0.8, 0.4), 0.55);
+      lit = mix(lit, warm.mul(1.7), w.mul(night).mul(0.92));
+      shine = warm.mul(w).mul(night);
+    }
+    if (!o.ground) lit = lit.add(mix(mix(rim, vec3(0.75, 0.42, 0.18), gold.mul(0.8)), vec3(0.2, 0.32, 0.72), night).mul(pow(float(1).sub(clamp(dot(normalView, positionViewDirection), 0, 1)), 2.6)).mul(diffuseColor.rgb.add(0.35)));
+    if (!o.still) lit = lit.add(diffuseColor.rgb.mul(beamColor).mul(beamOn(0.42)));
     m.outputNode = vec4(lit, output.a);
+    m.mrtNode = mrt({ emissive: vec4(shine, 1) });
     return m;
   };
 
   /** Unlit and see-through: all the lights and effects. */
-  const light = (rgb: N, a: N, opts: { additive?: boolean; side?: THREE.Side; sprite?: boolean } = {}): any => {
+  const light = (rgb: N, a: N, opts: { /** What the glow sees. */ glow?: N; additive?: boolean; side?: THREE.Side; sprite?: boolean } = {}): any => {
     const m: any = opts.sprite ? new THREE.SpriteNodeMaterial() : new THREE.MeshBasicNodeMaterial();
     Object.assign(m, { transparent: true, depthWrite: false, fog: false, side: opts.side ?? THREE.FrontSide });
     if (opts.additive) m.blending = THREE.AdditiveBlending;
     m.colorNode = rgb;
     m.opacityNode = a;
+    m.mrtNode = mrt({ emissive: vec4(opts.glow ?? vec3(0), a) });
     return m;
   };
   /** Size in world units, whatever the scale of the parents. */
@@ -108,28 +125,45 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
   /* ───────────── Sky, clouds, water ───────────── */
 
   const sky: Look['sky'] = () => {
-    const night = world.id === 'espace';
+    const space = world.id === 'espace';
     const d: N = normalize(positionLocal);
-    let c: N = mix(colorNode(world.sky[1]), colorNode(world.sky[0]), smoothstep(-0.42, 0.3, d.y));
-    if (night) {
-      c = c.add(vec3(0.55, 0.16, 0.65).mul(noise(d.mul(4)).mul(noise(d.mul(7).add(9)))).mul(0.9)).add(vec3(0.05, 0.28, 0.5).mul(noise(d.mul(5).add(3))).mul(0.35));
-      const g = d.xy.div(abs(d.z).add(0.35)).mul(42);
-      const id = floor(g).add(500);
-      const h = hash(id.x.mul(1013).add(id.y).add(step(0, d.z).mul(77)));
-      const st = step(0.86, h).mul(smoothstep(h.mul(0.24), 0, length(fract(g).sub(0.5).sub(vec2(hash(id.x.add(id.y.mul(317))), hash(id.y.add(id.x.mul(911)))).sub(0.5).mul(0.5)))));
-      c = c.add(vec3(1.6, 1.5, 1.9).mul(st).mul(sin(time.mul(2).add(h.mul(90))).mul(0.4).add(0.6)));
-    } else {
+    let c: N = mix(skyB, skyA, smoothstep(-0.42, 0.3, d.y));
+    if (!space) {
+      // The sun, lower and wider in the evening, with its rays.
       const sun = normalize(vec3(0.42, 0.1, -0.9));
       const s = max(dot(d, sun), 0);
       const q = d.sub(sun.mul(s));
       const an = atan(q.y, q.x);
       const rays = sin(an.mul(9).add(time.mul(0.12))).mul(sin(an.mul(5).sub(time.mul(0.07)))).mul(0.5).add(0.5);
-      c = c.add(vec3(1, 0.86, 0.56).mul(pow(s, 6).mul(0.2).mul(rays.mul(0.6).add(0.6)).add(pow(s, 180).mul(1.6))));
+      c = c.add(mix(vec3(1, 0.86, 0.56), vec3(1, 0.6, 0.28), gold).mul(float(1).sub(night)).mul(pow(s, mix(6, 3, gold)).mul(gold.mul(0.3).add(0.2)).mul(rays.mul(0.6).add(0.6)).add(pow(s, 180).mul(1.6))));
     }
+    // The night: a milky way, two layers of stars that twinkle, a big moon.
+    const off = dot(d, normalize(vec3(0.5, 0.62, 0.35))).mul(3.2);
+    const band = exp(off.mul(off).negate()); // not pow(): undefined below zero in WGSL
+    let n: N = band.mul(vec3(0.42, 0.3, 0.75).mul(noise(d.mul(5))).add(vec3(0.1, 0.35, 0.6).mul(noise(d.mul(9).add(4))))).mul(space ? 1.1 : 0.6);
+    if (space) n = n.add(vec3(0.55, 0.16, 0.65).mul(noise(d.mul(4)).mul(noise(d.mul(7).add(9)))).mul(0.8));
+    for (const [scale, seed] of [[44, 500], [85, 900]]) {
+      const g = d.xy.div(abs(d.z).add(0.35)).mul(scale);
+      const id = floor(g).add(seed);
+      const h = hash(id.x.mul(1013).add(id.y).add(step(0, d.z).mul(77)));
+      const at = vec2(hash(id.x.add(id.y.mul(317))), hash(id.y.add(id.x.mul(911)))).sub(0.5).mul(0.5);
+      n = n.add(vec3(1.6, 1.5, 1.9).mul(step(0.9, h)).mul(smoothstep(h.mul(0.17), 0, length(fract(g).sub(0.5).sub(at)))).mul(sin(time.mul(2).add(h.mul(90))).mul(0.4).add(0.6)));
+    }
+    if (world.id === 'neige') {
+      const curtain = noise(vec2(d.x.mul(3).add(sin(d.y.mul(5).add(time.mul(0.2)))), time.mul(0.1)));
+      n = n.add(mix(vec3(0.1, 1, 0.6), vec3(0.6, 0.3, 1), smoothstep(-0.1, 0.35, d.y)).mul(smoothstep(-0.35, 0.05, d.y)).mul(smoothstep(0.55, 0.1, d.y)).mul(pow(curtain, 2)).mul(0.75));
+    }
+    const moonAt = normalize(vec3(-0.5, 0.06, -0.86));
+    const mo = dot(d, moonAt);
+    n = n.add(vec3(0.6, 0.68, 1).mul(pow(max(mo, 0), 40)).mul(0.3));
+    c = c.add(n.mul(night));
+    c = mix(c, vec3(1.25, 1.2, 1).mul(noise(d.xy.sub(moonAt.xy).mul(34)).mul(0.2).add(0.86)), smoothstep(0.9972, 0.9977, mo).mul(night));
     const m: any = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false });
     m.colorNode = c;
+    m.mrtNode = mrt({ emissive: vec4(vec3(1, 0.95, 0.8).mul(smoothstep(0.9972, 0.9977, mo)).mul(night).mul(0.5), 1) });
     // Always all around the camera, at no distance.
-    m.vertexNode = cameraProjectionMatrix.mul(vec4(cameraViewMatrix.mul(vec4(positionLocal, 0)).xyz, 1));
+    const far = cameraProjectionMatrix.mul(vec4(cameraViewMatrix.mul(vec4(positionLocal, 0)).xyz, 1));
+    m.vertexNode = vec4(far.xy, far.w.mul(0.9999), far.w); // at the very back, whatever the near plane
     const mesh = new THREE.Mesh(new THREE.SphereGeometry(10, 40, 24), m);
     mesh.frustumCulled = false;
     mesh.renderOrder = -10;
@@ -137,8 +171,10 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
   };
 
   const clouds: Look['clouds'] = (radius, count, r) => {
-    const night = world.id === 'espace';
-    const mat = toy({ plain: true, still: true, extra: { color: night ? '#7a55d8' : '#ffffff', emissive: night ? '#3b1f86' : world.sky[1], emissiveIntensity: night ? 0.5 : 0.32, fog: false } }) as any;
+    const space = world.id === 'espace';
+    const mat = toy({ plain: true, still: true, dim: !space, extra: { color: space ? '#7a55d8' : '#ffffff', emissiveIntensity: 0.32, fog: false } }) as any;
+    // They glow with the colour of the sky, whatever the hour.
+    mat.emissiveNode = skyB.mul(0.32);
     return placeClouds(new THREE.InstancedMesh(cloudGeometry(), mat, count), radius, r);
   };
 
@@ -165,8 +201,11 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
       c = mix(c, vec3(1), clamp(smoothstep(0.93, 0.97, shore).add(smoothstep(0.03, 0, abs(shore.sub(0.84))).mul(0.45)), 0, 1));
     }
     c = c.add(beamColor.mul(beamLight(0.22)));
+    c = c.mul(mix(vec3(1), vec3(1.12, 0.86, 0.74), gold.mul(0.6))).mul(mix(vec3(1), vec3(0.3, 0.4, 0.66), night)).add(glint.mul(night).mul(0.7));
+    c = c.add(beamColor.mul(beamOn(0.12)));
     const m: any = new THREE.MeshBasicNodeMaterial({ depthWrite: false });
     m.colorNode = c;
+    m.mrtNode = mrt({ emissive: vec4(vec3(glint.mul(0.35)), 1) });
     return new THREE.Mesh(waterGeometry(ponds, opts.y), m);
   };
 
@@ -252,6 +291,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     m.positionNode = P.xyz;
     m.scaleNode = C.w.mul(grow).mul(alive);
     m.outputNode = vec4(c.mul(a), a.mul(solid));
+    m.mrtNode = mrt({ emissive: vec4(rgb.mul(a).mul(is(0).mul(0.8).add(is(1).mul(0.3))).mul(night.mul(0.8).add(0.6)), a.mul(solid)) });
     const sprite = new THREE.Sprite(m);
     sprite.count = MAX;
     sprite.frustumCulled = false;
@@ -300,7 +340,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
       const r: N = length(uv().mul(2).sub(1));
       const w = mix(0.3, 0.06, t);
       const a = smoothstep(1, 0.97, r).mul(smoothstep(float(1).sub(w.mul(2.2)), float(1).sub(w.mul(0.3)), r)).mul(pow(float(1).sub(t), 1.4));
-      const m = new THREE.Mesh(geo, light(c, a, { additive: true}));
+      const m = new THREE.Mesh(geo, light(c, a, { additive: true, glow: c.mul(0.2) }));
       m.visible = false;
       m.renderOrder = 6;
       group.add(m);
@@ -339,7 +379,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const edge = pow(float(1).sub(abs(dot(normalView, positionViewDirection))), 3);
     const a = float(0.08).add(spiral.mul(0.2)).add(rings.mul(0.16)).add(edge.mul(0.34)).add(mist.mul(0.1)).mul(mix(1, 0.85, v.y)).mul(smoothstep(0, 0.05, v.y)).mul(power);
     const c = mix(tint, hue(v.y.mul(1.2).sub(time.mul(0.7))).mul(1.25).add(0.25), mega.mul(0.8)).mul(spiral.mul(0.5).add(1.05));
-    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 1, 1, 64, 1, true).translate(0, 0.5, 0), light(c, clamp(a, 0, 0.85), { side: THREE.DoubleSide}));
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 1, 1, 64, 1, true).translate(0, 0.5, 0), light(c, clamp(a, 0, 0.85), { side: THREE.DoubleSide, glow: c.mul(spiral.mul(0.2).add(night.mul(0.12))) }));
     cone.renderOrder = 4;
 
     const p: N = uv().mul(2).sub(1).mul(1.15);
@@ -364,7 +404,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const h: N = fract(h3.add(time.mul(h2.mul(0.35).add(0.3)).mul(mega.add(1))));
     const rad = mix(0.96, 0.18, pow(h, 0.8)).mul(h2.mul(0.45).add(0.55));
     const ang = h1.mul(6.2831).add(h.mul(9)).add(time.mul(0.6));
-    const mote = light(tint.mul(1.5).add(0.4), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2).mul(sin(h.mul(3.1416)).toVarying()).mul(min(1, power)), { sprite: true, additive: true});
+    const mote = light(tint.mul(1.5).add(0.4), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2).mul(sin(h.mul(3.1416)).toVarying()).mul(min(1, power)), { sprite: true, additive: true, glow: tint.mul(0.6) });
     mote.positionNode = vec3(cos(ang).mul(rad), h, sin(ang).mul(rad));
     mote.scaleNode = worldSize(size.mul(h1.mul(0.8).add(0.3)));
     const dust = new THREE.Sprite(mote);
@@ -395,7 +435,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const x = abs(v.x.mul(2).sub(1));
     const lines = max(smoothstep(0.16, 0, abs(x.sub(0.82))), smoothstep(1, 0, x).mul(0.35));
     const c = mix(mix(colorNode(color), vec3(1), 0.4), hue(v.x.mul(0.83)).mul(1.2).add(0.12), mega).mul(1.2);
-    const mesh = new THREE.Mesh(g, light(c, mix(lines.mul(0.6), smoothstep(1, 0.92, x).mul(0.8), mega).mul(pow(float(1).sub(v.y), 1.5)).mul(alpha), { side: THREE.DoubleSide}));
+    const mesh = new THREE.Mesh(g, light(c, mix(lines.mul(0.6), smoothstep(1, 0.92, x).mul(0.8), mega).mul(pow(float(1).sub(v.y), 1.5)).mul(alpha), { side: THREE.DoubleSide }));
     mesh.frustumCulled = false;
     mesh.renderOrder = 3;
     const side = new THREE.Vector3();
@@ -438,23 +478,37 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     return { object: s, size: (v) => void (size.value = v) };
   };
 
-  const flakes: Look['flakes'] = (color, fall) => {
+  const falls: Look['falls'] = (list, radius) => {
+    const u: N = uv();
+    const v = float(1).sub(u.y);
+    const n = noise(vec2(u.x.mul(9), v.mul(5).sub(time.mul(2.6)))).mul(0.6).add(noise(vec2(u.x.mul(24), v.mul(12).sub(time.mul(4.2)))).mul(0.4));
+    const c = mix(vec3(0.25, 0.72, 0.95), vec3(1), smoothstep(0.42, 0.7, n.add(v.mul(0.25)))).mul(mix(1, 0.55, night));
+    const a = smoothstep(0, 0.12, u.x).mul(smoothstep(1, 0.88, u.x)).mul(smoothstep(1, 0.55, v)).mul(n.mul(0.25).add(0.75));
+    const m = new THREE.Mesh(fallGeometry(list, radius, 46), light(c, a, { side: THREE.DoubleSide }));
+    m.renderOrder = 1;
+    return m;
+  };
+
+  const flakes: Look['flakes'] = (color, fall, size = 1) => {
+    const power: N = uniform(1);
     const drift: N = uniform(0);
     const i: N = float(instanceIndex);
     const h1 = hash(i);
     const h2 = hash(i.add(433));
     const h3 = hash(i.add(8191));
     const y = fract(h2.sub(drift.mul(h3.mul(0.6).add(0.7))));
-    const m = light(colorNode(color), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 1.4).mul(0.9), { sprite: true});
+    const m = light(colorNode(color), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 1.4).mul(0.9).mul(power).mul(fall < 0 ? sin(time.mul(1.5).add(h2.mul(60))).mul(0.4).add(0.6).toVarying() : 1), { sprite: true, glow: fall < 0 ? colorNode(color).mul(0.7) : vec3(0) });
     m.positionNode = vec3(h1.sub(0.5).mul(2).add(sin(drift.mul(5).add(h2.mul(40))).mul(0.02)), y, h3.sub(0.5).mul(2));
-    m.scaleNode = h2.mul(0.012).add(0.006);
+    m.scaleNode = h2.mul(0.012).add(0.006).mul(size);
     const s = new THREE.Sprite(m);
     s.count = phone ? 900 : 2600;
     s.frustumCulled = false;
     s.renderOrder = 5;
     return {
       object: s,
-      update(center, span, dt, motion) {
+      update(center, span, dt, motion, strength = 1) {
+        power.value = strength;
+        s.visible = strength > 0.02;
         s.scale.setScalar(span);
         s.position.set(center.x, 0, center.z);
         drift.value += fall * dt * motion;
@@ -547,12 +601,48 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const lawn = colorNode(lawns ? '#8edb74' : world.ground[0]);
     const tip = mix(lawn, colorNode('#d6f78a'), rnd(6).mul(0.55).add(gust.mul(0.35)));
     m.colorNode = mix(lawn.mul(0.62), tip, y.mul(0.9).add(0.12)).mul(rnd(7).mul(0.22).add(0.9)).toVarying();
-    m.outputNode = vec4(output.rgb.mul(cloudShade(cloud)).add(diffuseColor.rgb.mul(beamColor).mul(beamLight(0.5))).add(diffuseColor.rgb.mul(clamp(flat, 0, 1)).mul(0.12)), output.a);
+    m.outputNode = vec4(output.rgb.mul(cloudShade(cloud)).add(diffuseColor.rgb.mul(beamColor).mul(beamOn(0.5))).add(diffuseColor.rgb.mul(clamp(flat, 0, 1)).mul(0.12)), output.a);
     const mesh: any = new THREE.Mesh(g, m);
     mesh.count = count;
     lighter.push(() => (mesh.count = Math.floor(count / 2)));
     mesh.frustumCulled = false;
     mesh.receiveShadow = true;
+    // Flowers among the blades, in patches of colour.
+    const petals: number[] = [];
+    const heart: number[] = [];
+    const tri = (a: number[], b: number[], c: number[], h: number) => {
+      petals.push(...a, ...b, ...c);
+      heart.push(h, h, h);
+    };
+    for (let k = 0; k < 5; k++) {
+      const [a0, a1, a2] = [k, k + 0.5, k + 1].map((v) => (v / 5) * Math.PI * 2);
+      const [q0, q1, q2] = [a0 + 0.1, a1, a2 - 0.1];
+      tri([0, 0, 0], [Math.cos(q0) * 0.42, 0.06, Math.sin(q0) * 0.42], [Math.cos(q1) * 0.62, 0.13, Math.sin(q1) * 0.62], 0);
+      tri([0, 0, 0], [Math.cos(q1) * 0.62, 0.13, Math.sin(q1) * 0.62], [Math.cos(q2) * 0.42, 0.06, Math.sin(q2) * 0.42], 0);
+      tri([0, 0.09, 0], [Math.cos(a0) * 0.2, 0.05, Math.sin(a0) * 0.2], [Math.cos(a2) * 0.2, 0.05, Math.sin(a2) * 0.2], 1);
+    }
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(petals, 3));
+    fg.setAttribute('normal', new THREE.Float32BufferAttribute(petals.map((_, k) => (k % 3 === 1 ? 1 : 0)), 3));
+    fg.setAttribute('aHeart', new THREE.Float32BufferAttribute(heart, 1));
+    const fm: any = new THREE.MeshLambertNodeMaterial({ side: THREE.DoubleSide });
+    const patch = noise(at.mul(0.09).add(31));
+    const here = smoothstep(0.5, 0.62, patch).mul(step(0.35, grow));
+    const fs = tall.mul(0.3).mul(rnd(8).mul(0.7).add(0.6)).mul(here);
+    const fp = positionGeometry.mul(fs);
+    fm.positionNode = vec3(at.x.add(fp.x).add(bend.x.mul(high).mul(0.8)), fp.y.add(high.mul(float(1).sub(over.mul(0.28)))).sub(step(here, 0.05).mul(6)), at.y.add(fp.z).add(bend.y.mul(high).mul(0.8)));
+    fm.normalNode = transformNormalToView(vec3(0, 1, 0));
+    const pick = fract(noise(at.mul(0.05).add(77)).mul(7));
+    const tone = mix(mix(colorNode('#ffffff'), colorNode('#ff7ab8'), step(0.3, pick)), mix(colorNode('#ffe066'), colorNode('#b197fc'), step(0.8, pick)), step(0.55, pick));
+    fm.colorNode = mix(tone, colorNode('#ffc414'), attribute('aHeart', 'float')).toVarying();
+    fm.outputNode = vec4(output.rgb.mul(cloudShade(cloud)).add(diffuseColor.rgb.mul(beamColor).mul(beamOn(0.4))), output.a);
+    fm.mrtNode = mrt({ emissive: vec4(0, 0, 0, 1) });
+    const flowers: any = new THREE.Mesh(fg, fm);
+    flowers.count = phone ? 2600 : 7000;
+    flowers.frustumCulled = false;
+    lighter.push(() => (flowers.count = 1500));
+    mesh.add(flowers);
+    m.mrtNode = mrt({ emissive: vec4(0, 0, 0, 1) });
     return {
       object: mesh,
       update(center, span) {
@@ -593,6 +683,19 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     });
   };
 
+  /* Two pictures at once: the scene, and only what shines. The glow is made from the second one: the colours of the
+     scene stay pure, no white veil. */
+  let pipeline: THREE.RenderPipeline | null = null;
+  let scenePass: N = null;
+  const compose = (glow: boolean) => {
+    const picture = scenePass.getTextureNode('output');
+    const p: N = uv().sub(0.5);
+    const edge = float(1).sub(smoothstep(0.18, 0.8, dot(p, p).mul(1.5)).mul(0.24));
+    const rgb = glow ? picture.rgb.add(bloom(scenePass.getTextureNode('emissive'), 0.6, 0.5, 0).rgb) : picture.rgb;
+    return vec4(rgb.mul(edge), 1);
+  };
+  let level = 2;
+
   return {
     kind: 'webgpu',
     renderer: renderer as unknown as Look['renderer'],
@@ -603,6 +706,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
       const m: any = new THREE.MeshBasicNodeMaterial();
       const c = colorNode(new THREE.Color(color));
       m.colorNode = c.mul(power);
+      m.mrtNode = mrt({ emissive: vec4(c.mul(night.mul(0.7).add(0.5)).mul(power), 1) });
       return m;
     },
     sky,
@@ -613,28 +717,40 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     beam: beamFx,
     ribbon,
     halo,
+    falls,
     flakes,
     meadow,
     environment,
     async warmUp(scene, camera) {
+      scenePass = pass(scene, camera);
+      scenePass.setMRT(mrt({ output, emissive: vec4(emissive, output.a) }));
+      pipeline = new THREE.RenderPipeline(renderer, compose(true));
       for (const u of updates) u(0.016);
-      await renderer.compileAsync(scene, camera);
+      await scenePass.compileAsync(renderer);
     },
     render(scene, camera, dt) {
       for (const u of updates) u(dt);
-      renderer.render(scene, camera);
+      if (pipeline) pipeline.render();
+      else renderer.render(scene, camera);
     },
     resized() {},
-    // Half the sparks and half the meadow: the picture stays the same, twice lighter.
+    // First the glow, then half the sparks and half the meadow.
     lighten() {
-      if (light2) return false;
-      light2 = true;
-      for (const f of lighter) f();
+      if (level === 2 && pipeline) {
+        pipeline.outputNode = compose(false);
+        pipeline.needsUpdate = true;
+      } else if (level === 1) {
+        light2 = true;
+        for (const f of lighter) f();
+      } else return false;
+      level--;
       return true;
     },
     info: () => ({ calls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles }),
     dispose() {
       renderer.onDeviceLost = () => {};
+      pipeline?.dispose();
+      scenePass?.dispose?.();
       for (const t of trash) t.dispose();
       pmrem.dispose();
       renderer.dispose();

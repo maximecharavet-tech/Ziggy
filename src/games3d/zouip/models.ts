@@ -22,7 +22,8 @@ class Kit extends BaseKit {
     return this.add(new RoundedBoxGeometry(w, h, d, 2, Math.min(0.09, m * 0.22)), color, p, 1, r);
   }
   override ball(r: number, color: string, p: [number, number, number], s: number | [number, number, number] = 1, rot: [number, number, number] = [0, 0, 0], seg = 18) {
-    return super.ball(r, color, p, s, rot, seg);
+    // Small beads need few faces.
+    return super.ball(r, color, p, s, rot, r < 0.06 ? Math.min(seg, 10) : seg);
   }
 }
 
@@ -30,6 +31,19 @@ const TAU = Math.PI * 2;
 const ring = (n: number, f: (a: number, i: number) => void) => {
   for (let i = 0; i < n; i++) f((i / n) * TAU, i);
 };
+
+/** A floating island: a grassy top on layers of rock that narrow down. */
+function islandBase(k: Kit, top: string, side: string, rock: string, deep: string) {
+  k.add(new THREE.SphereGeometry(0.45, 36, 10, 0, TAU, 0, Math.PI / 2), top, [0, 0.36, 0], [1, 0.15, 0.92]);
+  k.add(new THREE.CylinderGeometry(0.46, 0.42, 0.08, 36), side, [0, 0.33, 0], [1, 1, 0.92]);
+  k.add(new THREE.CylinderGeometry(0.41, 0.27, 0.14, 14), rock, [0, 0.23, 0], [1, 1, 0.92]);
+  k.add(new THREE.ConeGeometry(0.27, 0.2, 11), deep, [0, 0.07, 0], [1, 1, 0.92], [Math.PI, 0, 0]);
+  ring(9, (a, i) => k.add(new THREE.IcosahedronGeometry(0.07 + (i % 3) * 0.02, 0), i % 2 ? rock : deep, [Math.cos(a) * 0.32, 0.2 - (i % 3) * 0.03, Math.sin(a) * 0.29]));
+}
+function treeAt(k: Kit, x: number, y: number, z: number, h: number) {
+  k.cyl(h * 0.07, h * 0.1, h * 0.5, '#8a5a3b', [x, y + h * 0.25, z]);
+  for (const [dx, dy, dz, r] of [[0, 0.68, 0, 0.3], [0.18, 0.58, 0.06, 0.22], [-0.18, 0.6, 0.02, 0.22], [0.02, 0.58, -0.16, 0.2]] as const) k.ball(h * r, dy > 0.65 ? '#5cc542' : '#48ad36', [x + dx * h, y + dy * h, z + dz * h]);
+}
 
 const BUILD: Record<string, (k: Kit) => void> = {
   /* ── garden ── */
@@ -477,11 +491,388 @@ const BUILD: Record<string, (k: Kit) => void> = {
     k.blush(0.32, 0.56, 0.52, 0.07);
     k.smile(0.52, 0.62, 0.13);
   },
+  /* ── The sky: big things, seen from close, with more details ── */
+  balloon(k) {
+    const c = ['#ff5a6e', '#ffd23f', '#ffffff', '#4dabf7'];
+    for (let i = 0; i < 12; i++) k.add(new THREE.SphereGeometry(0.36, 5, 22, (i / 12) * TAU, TAU / 12), c[i % 4], [0, 0.64, 0], [1, 1.08, 1]);
+    k.cyl(0.2, 0.085, 0.16, '#ff8a5c', [0, 0.24, 0], [0, 0, 0], 20);
+    ring(4, (a) => k.cyl(0.006, 0.006, 0.17, '#8a5a3b', [Math.cos(a + 0.8) * 0.075, 0.13, Math.sin(a + 0.8) * 0.075]));
+    k.box(0.17, 0.11, 0.17, '#c98346', [0, 0.05, 0]);
+    k.torus(0.1, 0.014, '#8a5a3b', [0, 0.105, 0], [Math.PI / 2, 0, 0], TAU, 20);
+    k.eyes(0.11, 0.7, 0.35, 0.04);
+    k.smile(0.6, 0.365, 0.07);
+    k.blush(0.19, 0.6, 0.33, 0.035);
+  },
+  sheepcloud(k) {
+    for (const [x, y, z, r] of [[0, 0.36, 0, 0.3], [0.3, 0.32, 0, 0.24], [-0.3, 0.32, 0, 0.25], [0.14, 0.52, 0, 0.22], [-0.16, 0.5, 0.02, 0.23], [0.48, 0.26, 0, 0.16], [-0.5, 0.26, 0, 0.17], [0, 0.26, 0.2, 0.2], [0.24, 0.24, 0.16, 0.17], [-0.24, 0.24, 0.16, 0.17]] as const) k.ball(r, '#ffffff', [x, y, z]);
+    k.ball(0.15, '#5b4a78', [0, 0.36, 0.36], [1, 1.15, 0.8]);
+    k.ball(0.1, '#ffffff', [0, 0.5, 0.36]);
+    for (const s of [-1, 1]) k.ball(0.055, '#5b4a78', [s * 0.17, 0.4, 0.34], [1.5, 0.7, 0.7], [0, 0, -s * 0.4]);
+    for (const s of [-1, 1]) k.ball(0.036, '#ffffff', [s * 0.06, 0.39, 0.47]);
+    k.eyes(0.06, 0.39, 0.495, 0.02);
+    k.smile(0.31, 0.48, 0.03, '#ffb3c7');
+  },
+  islet(k) {
+    islandBase(k, '#7ed957', '#5cbf45', '#a9764a', '#7d5a48');
+    treeAt(k, -0.2, 0.42, -0.08, 0.26);
+    treeAt(k, 0.24, 0.42, -0.16, 0.2);
+    k.box(0.16, 0.13, 0.14, '#fff3e0', [0.07, 0.48, 0.05]);
+    k.cone(0.15, 0.12, '#ff6f61', [0.07, 0.6, 0.05], [0, Math.PI / 4, 0], 4);
+    k.box(0.035, 0.065, 0.01, '#8a5a3b', [0.07, 0.45, 0.123]);
+    for (const s of [-1, 1]) k.box(0.03, 0.03, 0.01, '#fff3b0', [0.07 + s * 0.048, 0.5, 0.123]);
+    // A brook that falls over the edge.
+    k.add(new THREE.PlaneGeometry(0.09, 0.3).rotateX(-Math.PI / 2), '#7fe3f7', [-0.14, 0.424, 0.24]);
+    k.box(0.09, 0.3, 0.02, '#9fefff', [-0.14, 0.28, 0.4]);
+    ring(7, (a, i) => k.ball(0.016, ['#ff8fc7', '#ffe066', '#ffffff'][i % 3], [Math.cos(a) * 0.32, 0.43, Math.sin(a) * 0.3]));
+  },
+  rainbow(k) {
+    ['#ff5a6e', '#ff9d3d', '#ffe066', '#69db7c', '#4dabf7', '#9a7bff'].forEach((c, i) => k.add(new THREE.TorusGeometry(0.52 - i * 0.05, 0.027, 12, 56, Math.PI), c, [0, 0.12, 0], [1, 1, 2]));
+    for (const s of [-1, 1]) for (const [x, y, z, r] of [[0, 0.1, 0, 0.13], [0.12, 0.08, 0.02, 0.1], [-0.12, 0.08, 0, 0.1], [0, 0.07, 0.1, 0.1], [0.03, 0.18, 0, 0.08]] as const) k.ball(r, '#ffffff', [s * 0.4 + x, y, z]);
+    for (const s of [-1, 1]) for (const e of [-1, 1]) k.ball(0.018, '#2b2140', [s * 0.4 + e * 0.045, 0.1, 0.195]);
+  },
+  skycastle(k) {
+    for (const [x, y, z, r] of [[0, 0.08, 0, 0.26], [0.3, 0.07, 0.02, 0.2], [-0.3, 0.07, 0, 0.21], [0.12, 0.05, 0.26, 0.17], [-0.14, 0.05, 0.27, 0.17], [0.46, 0.05, 0, 0.13], [-0.47, 0.05, 0, 0.13], [0, 0.06, -0.26, 0.2]] as const) k.ball(r, '#ffffff', [x, y, z], [1, 0.62, 1]);
+    const wall = '#fff0f6';
+    k.box(0.46, 0.22, 0.34, wall, [0, 0.3, 0]);
+    k.box(0.24, 0.26, 0.2, wall, [0, 0.5, -0.02]);
+    const tower = (x: number, z: number, h: number, r: number, roof: string) => {
+      k.cyl(r, r * 1.08, h, wall, [x, 0.2 + h / 2, z], [0, 0, 0], 18);
+      k.torus(r * 1.08, 0.012, '#ffc2dd', [x, 0.2 + h, z], [Math.PI / 2, 0, 0], TAU, 22);
+      k.cone(r * 1.35, r * 2.9, roof, [x, 0.2 + h + r * 1.42, z], [0, 0, 0], 20);
+      k.ball(0.014, '#ffd23f', [x, 0.2 + h + r * 2.95, z]);
+      k.cyl(0.003, 0.003, 0.07, '#8a5a3b', [x, 0.2 + h + r * 2.95 + 0.03, z]);
+      k.box(0.05, 0.026, 0.004, '#ffd23f', [x + 0.026, 0.2 + h + r * 2.95 + 0.055, z]);
+      for (let i = 0; i < 2; i++) k.ball(r * 0.24, '#fff3b0', [x, 0.2 + h * (0.4 + i * 0.32), z + r * 0.98], [0.8, 1.5, 0.3]);
+    };
+    tower(-0.25, 0.15, 0.34, 0.062, '#ff7ab8');
+    tower(0.25, 0.15, 0.34, 0.062, '#9a7bff');
+    tower(-0.25, -0.15, 0.44, 0.066, '#9a7bff');
+    tower(0.25, -0.15, 0.44, 0.066, '#ff7ab8');
+    tower(0, -0.03, 0.62, 0.082, '#5b8def');
+    k.box(0.11, 0.14, 0.02, '#a9764a', [0, 0.27, 0.172]);
+    k.ball(0.055, '#a9764a', [0, 0.34, 0.172], [1, 1, 0.2]);
+    ring(6, (a, i) => i !== 1 && k.box(0.035, 0.05, 0.012, '#fff3b0', [-0.16 + i * 0.064, 0.36, 0.172]));
+    k.eyes(0.055, 0.53, 0.085, 0.022);
+    k.smile(0.48, 0.085, 0.032);
+  },
+  helicopter(k) {
+    k.ball(0.25, '#ffb02e', [0, 0.32, 0.08], [0.9, 0.9, 1.15]);
+    k.ball(0.2, '#bfe9ff', [0, 0.35, 0.21], [0.92, 0.85, 0.95]);
+    k.cyl(0.045, 0.085, 0.46, '#ffb02e', [0, 0.36, -0.36], [Math.PI / 2 + 0.06, 0, 0], 16);
+    k.box(0.03, 0.17, 0.1, '#ff5a6e', [0, 0.45, -0.58], [-0.3, 0, 0]);
+    k.cyl(0.02, 0.02, 0.14, '#5b6b85', [0, 0.58, 0.05]);
+    k.ball(0.035, '#5b6b85', [0, 0.65, 0.05]);
+    for (const a of [0.4, 0.4 + Math.PI / 2]) k.box(1.0, 0.012, 0.055, '#e6ecf5', [0, 0.655, 0.05], [0, a, 0]);
+    for (const s of [-1, 1]) {
+      k.tube([[s * 0.17, 0.06, -0.2], [s * 0.17, 0.04, 0.1], [s * 0.17, 0.05, 0.3], [s * 0.17, 0.1, 0.36]], 0.016, '#5b6b85', 14);
+      k.cyl(0.012, 0.012, 0.14, '#5b6b85', [s * 0.15, 0.11, 0.02], [0, 0, s * 0.3]);
+      k.cyl(0.012, 0.012, 0.14, '#5b6b85', [s * 0.15, 0.11, 0.17], [0, 0, s * 0.3]);
+    }
+    k.smile(0.2, 0.345, 0.05);
+    k.eyes(0.075, 0.38, 0.385, 0.028);
+  },
+  ferris(k) {
+    const c = ['#ff5a6e', '#ffd23f', '#4dabf7', '#69db7c', '#b197fc', '#ff9d3d'];
+    for (const z of [-0.06, 0.06]) {
+      k.torus(0.4, 0.013, '#ffffff', [0, 0.52, z], [0, 0, 0], TAU, 64);
+      k.torus(0.3, 0.008, '#ffc2dd', [0, 0.52, z], [0, 0, 0], TAU, 48);
+      for (let i = 0; i < 6; i++) k.box(0.8, 0.01, 0.008, '#ffffff', [0, 0.52, z], [0, 0, (i / 6) * Math.PI]);
+      for (const s of [-1, 1]) k.cyl(0.016, 0.02, 0.56, '#7c8bb0', [s * 0.12, 0.26, z * 1.7], [0, 0, s * 0.45], 10);
+    }
+    k.cyl(0.05, 0.05, 0.22, '#ffd23f', [0, 0.52, 0], [Math.PI / 2, 0, 0], 20);
+    ring(12, (a, i) => {
+      const [x, y] = [Math.cos(a) * 0.4, 0.52 + Math.sin(a) * 0.4];
+      k.cyl(0.05, 0.036, 0.06, c[i % 6], [x, y - 0.055, 0], [0, 0, 0], 14);
+      k.cone(0.06, 0.035, c[(i + 3) % 6], [x, y + 0.01, 0], [0, 0, 0], 14);
+      k.ball(0.014, '#fff3b0', [x, y, 0.075]);
+    });
+    k.box(0.5, 0.05, 0.3, '#8edb74', [0, 0.025, 0]);
+    k.box(0.12, 0.1, 0.09, '#ff7ab8', [0.02, 0.09, 0.14]);
+    k.cone(0.09, 0.06, '#ffffff', [0.02, 0.17, 0.14], [0, Math.PI / 4, 0], 4);
+  },
+  stadium(k) {
+    k.add(new THREE.CylinderGeometry(0.5, 0.4, 0.2, 48, 1, true), '#e6ecf5', [0, 0.13, 0], [1, 1, 0.8]);
+    [['#ff5a6e', 0.47], ['#ffd23f', 0.42], ['#4dabf7', 0.37], ['#ff9d3d', 0.32]].forEach(([c, r], i) => k.add(new THREE.TorusGeometry(r as number, 0.026, 10, 48).rotateX(Math.PI / 2), c as string, [0, 0.21 - i * 0.035, 0], [1, 1, 0.8]));
+    k.cyl(0.32, 0.32, 0.02, '#5cbf45', [0, 0.09, 0], [0, 0, 0], 40).scale.set(1, 1, 0.8);
+    for (let i = -2; i <= 2; i++) k.box(0.05, 0.004, 0.3, '#7ed957', [i * 0.1, 0.103, 0]);
+    k.torus(0.06, 0.004, '#ffffff', [0, 0.106, 0], [Math.PI / 2, 0, 0], TAU, 24);
+    ring(4, (a) => {
+      const [x, z] = [Math.cos(a + 0.78) * 0.5, Math.sin(a + 0.78) * 0.4];
+      k.cyl(0.01, 0.014, 0.4, '#7c8bb0', [x, 0.28, z]);
+      k.box(0.11, 0.06, 0.02, '#fff3b0', [x * 0.98, 0.49, z * 0.98], [0, -a - 0.78 + Math.PI / 2, 0]);
+    });
+    ring(10, (a, i) => k.box(0.05, 0.05, 0.02, i % 2 ? '#8ed8ff' : '#fff3b0', [Math.cos(a) * 0.45, 0.13, Math.sin(a) * 0.36], [0, -a + Math.PI / 2, 0]));
+  },
+  skytown(k) {
+    islandBase(k, '#d8e2ee', '#b4c2d4', '#8b97b5', '#5f6a8f');
+    const c = ['#ffc078', '#8ed8ff', '#ffa8c5', '#b9f0c0', '#ffe28a', '#c5b3ff'];
+    const place: [number, number, number, number][] = [[0, -0.05, 0.13, 0.46], [-0.17, 0.02, 0.11, 0.3], [0.17, 0, 0.11, 0.34], [-0.3, -0.08, 0.1, 0.2], [0.31, -0.06, 0.1, 0.22], [-0.09, 0.17, 0.1, 0.17], [0.11, 0.18, 0.1, 0.14], [0.02, -0.22, 0.12, 0.28], [-0.22, -0.22, 0.09, 0.16], [0.22, -0.22, 0.09, 0.18]];
+    place.forEach(([x, z, w, h], i) => {
+      k.box(w, h, w, c[i % 6], [x, 0.42 + h / 2, z]);
+      k.box(w * 1.1, 0.014, w * 1.1, '#ffffff', [x, 0.425 + h, z]);
+      for (let y = 0; y < Math.floor(h / 0.055); y++) for (const q of [-1, 0, 1]) if ((i + y + q) % 4) k.box(w * 0.18, 0.026, 0.004, '#fff3b0', [x + q * w * 0.28, 0.455 + y * 0.055, z + w / 2 + 0.002]);
+    });
+    k.cone(0.05, 0.14, '#5b8def', [0, 0.96, -0.05], [0, 0, 0], 16);
+    k.ball(0.018, '#ff5a6e', [0, 1.04, -0.05]);
+    treeAt(k, -0.3, 0.42, 0.16, 0.12);
+    treeAt(k, 0.3, 0.42, 0.17, 0.12);
+    k.eyes(0.033, 0.72, 0.022, 0.016);
+    k.smile(0.68, 0.02, 0.022);
+  },
+  liner(k) {
+    const hull = new THREE.Shape([new THREE.Vector2(-0.5, 0), new THREE.Vector2(0.4, 0), new THREE.Vector2(0.56, 0.2), new THREE.Vector2(-0.53, 0.2)]);
+    k.add(new THREE.ExtrudeGeometry(hull, { depth: 0.2, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.05, bevelSegments: 4 }).translate(0, 0, -0.1).rotateY(-Math.PI / 2), '#33509c', [0, 0.03, 0]);
+    k.box(0.27, 0.03, 0.98, '#ff5a6e', [0, 0.05, 0]);
+    k.box(0.25, 0.09, 0.74, '#ffffff', [0, 0.29, -0.06]);
+    k.box(0.21, 0.08, 0.56, '#ffffff', [0, 0.37, -0.08]);
+    k.box(0.16, 0.07, 0.34, '#ffffff', [0, 0.45, -0.02]);
+    for (const [z, y] of [[-0.24, 0.52], [-0.08, 0.55]] as const) {
+      k.cyl(0.045, 0.05, 0.16, '#ff5a6e', [0, y, z], [-0.12, 0, 0], 18);
+      k.cyl(0.047, 0.047, 0.035, '#33405c', [0, y + 0.08, z - 0.01], [-0.12, 0, 0], 18);
+    }
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < 9; i++) k.box(0.004, 0.032, 0.045, '#fff3b0', [s * 0.127, 0.29, -0.38 + i * 0.08]);
+      for (let i = 0; i < 7; i++) k.box(0.004, 0.03, 0.045, '#8ed8ff', [s * 0.107, 0.37, -0.32 + i * 0.08]);
+      for (let i = 0; i < 6; i++) k.ball(0.018, '#ffffff', [s * 0.152, 0.16, -0.34 + i * 0.12], [0.3, 1, 1]);
+    }
+    k.eyes(0.06, 0.21, 0.52, 0.026);
+    k.smile(0.14, 0.51, 0.045, '#ffffff');
+  },
+  octopus(k) {
+    const c = '#ff7a9e';
+    k.ball(0.3, c, [0, 0.58, 0], [1, 1.12, 1]);
+    k.ball(0.25, c, [0, 0.36, 0.02], [1.1, 0.75, 1.05]);
+    ring(8, (a, i) => {
+      const [x, z] = [Math.cos(a + 0.2), Math.sin(a + 0.2)];
+      k.tube([[x * 0.18, 0.3, z * 0.18], [x * 0.34, 0.12, z * 0.34], [x * 0.48, 0.06, z * 0.48], [x * (0.56 + (i % 2) * 0.05), 0.18 + (i % 3) * 0.05, z * 0.56]], 0.052, c, 16);
+      k.ball(0.053, c, [x * (0.56 + (i % 2) * 0.05), 0.18 + (i % 3) * 0.05, z * 0.56]);
+      for (const q of [0.38, 0.47]) k.ball(0.02, '#ffd0de', [x * q, 0.14 - q * 0.1, z * q]);
+    });
+    for (const [x, y, z] of [[0.16, 0.78, 0.12], [-0.12, 0.82, 0.1], [0.02, 0.88, -0.02], [-0.22, 0.68, 0.06]] as const) k.ball(0.03, '#ffb3c7', [x, y, z]);
+    for (const s of [-1, 1]) k.ball(0.075, '#ffffff', [s * 0.11, 0.55, 0.25], [1, 1.15, 0.6]);
+    k.eyes(0.11, 0.55, 0.3, 0.04);
+    k.smile(0.43, 0.295, 0.06);
+    k.blush(0.2, 0.46, 0.25, 0.035);
+  },
+  treasure(k) {
+    islandBase(k, '#ffe3a3', '#f3c877', '#dba96a', '#b98456');
+    for (const [x, z, h, l] of [[-0.18, -0.08, 0.34, 0.1], [0.06, -0.2, 0.28, -0.08]] as const) {
+      k.tube([[x, 0.42, z], [x + l * 0.4, 0.42 + h * 0.5, z], [x + l, 0.42 + h, z]], 0.02, '#b98450', 10);
+      ring(7, (a) => {
+        k.tube([[x + l, 0.42 + h, z], [x + l + Math.cos(a) * 0.09, 0.45 + h, z + Math.sin(a) * 0.09], [x + l + Math.cos(a) * 0.17, 0.39 + h, z + Math.sin(a) * 0.17]], 0.014, '#3fbf6a', 8);
+        k.ball(0.045, '#57d07f', [x + l + Math.cos(a) * 0.11, 0.435 + h, z + Math.sin(a) * 0.11], [1.5, 0.2, 0.7], [0, -a, 0]);
+      });
+    }
+    k.box(0.17, 0.085, 0.11, '#a9643a', [0.12, 0.465, 0.12]);
+    k.add(new THREE.CylinderGeometry(0.055, 0.055, 0.17, 18, 1, false, 0, Math.PI).rotateZ(Math.PI / 2), '#8a4d2b', [0.12, 0.52, 0.08], 1, [-0.9, 0, 0]);
+    for (const x of [0.06, 0.18]) k.box(0.014, 0.09, 0.114, '#ffd23f', [x, 0.465, 0.12]);
+    ring(9, (a, i) => k.ball(0.018, i % 3 ? '#ffd23f' : ['#ff5a6e', '#4dabf7', '#69db7c'][i / 3], [0.12 + Math.cos(a) * 0.055, 0.515, 0.12 + Math.sin(a) * 0.03]));
+    for (const r of [0.78, -0.78]) k.box(0.11, 0.004, 0.022, '#ff5a6e', [-0.1, 0.424, 0.22], [0, r, 0]);
+  },
+  reef(k) {
+    k.ball(0.45, '#5b7fd0', [0, 0.08, 0], [1.05, 0.38, 0.95]);
+    const c = ['#ff7a9e', '#ff9d3d', '#b197fc', '#ffe066', '#ff5a6e', '#4fd6c0'];
+    ring(11, (a, i) => {
+      const [x, z] = [Math.cos(a) * (0.1 + (i % 3) * 0.12), Math.sin(a) * (0.1 + (i % 3) * 0.11)];
+      const col = c[i % 6];
+      const h = 0.2 + ((i * 7) % 5) * 0.05;
+      if (i % 3 === 0) for (const s of [-1, 0, 1]) k.tube([[x, 0.18, z], [x + s * 0.05, 0.2 + h * 0.6, z], [x + s * 0.1, 0.2 + h, z + s * 0.03]], 0.026, col, 10);
+      else if (i % 3 === 1) k.ball(0.1, col, [x, 0.25, z], [1, 0.85, 1]);
+      else {
+        k.cyl(0.02, 0.03, h, col, [x, 0.2 + h / 2, z]);
+        k.ball(0.09, col, [x, 0.22 + h, z], [1, 0.4, 1]);
+      }
+    });
+    for (const [x, y, z, col] of [[0.3, 0.55, 0.16, '#ffb02e'], [-0.28, 0.62, 0.1, '#4dabf7'], [0.05, 0.68, -0.12, '#ff7ab8']] as const) {
+      k.ball(0.055, col, [x, y, z], [1.4, 1, 0.7]);
+      k.cone(0.045, 0.06, col, [x - 0.09, y, z], [0, 0, -Math.PI / 2], 10);
+      k.ball(0.012, '#2b2140', [x + 0.045, y + 0.012, z + 0.035]);
+    }
+    k.ball(0.09, '#fff6e6', [0.24, 0.22, 0.3], [1, 0.7, 1]);
+    k.ball(0.03, '#ffffff', [0.24, 0.27, 0.34]);
+  },
+  pirate(k) {
+    const wood = '#a5683c';
+    const hull = new THREE.Shape([new THREE.Vector2(-0.36, 0.02), new THREE.Vector2(0.24, 0), new THREE.Vector2(0.46, 0.22), new THREE.Vector2(0.3, 0.2), new THREE.Vector2(-0.2, 0.2), new THREE.Vector2(-0.26, 0.3), new THREE.Vector2(-0.44, 0.32)]);
+    k.add(new THREE.ExtrudeGeometry(hull, { depth: 0.16, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.06, bevelSegments: 5 }).translate(0, 0, -0.08).rotateY(-Math.PI / 2), wood, [0, 0.03, 0]);
+    for (const y of [0.1, 0.17]) k.box(0.285, 0.012, 0.66, '#c98a52', [0, y, -0.03]);
+    k.box(0.29, 0.02, 0.2, '#ffd23f', [0, 0.35, -0.35]);
+    k.box(0.21, 0.09, 0.02, '#fff3b0', [0, 0.26, -0.475]);
+    for (const [z, h] of [[-0.2, 0.56], [0.06, 0.68], [0.28, 0.48]] as const) {
+      k.cyl(0.013, 0.017, h, '#7a4a2b', [0, 0.2 + h / 2, z], [0, 0, 0], 12);
+      for (const [q, w] of [[0.44, 0.36], [0.8, 0.25]] as const) {
+        k.add(new THREE.CylinderGeometry(0.34, 0.34, w, 14, 1, true, -0.45, 0.9).rotateZ(Math.PI / 2).translate(0, 0, -0.3), q < 0.5 && z === 0.06 ? '#2f2a44' : '#fff6e6', [0, 0.2 + h * q, z + 0.02], [1, h * 0.95, 1]);
+        k.cyl(0.008, 0.008, w * 1.08, '#7a4a2b', [0, 0.2 + h * q + h * 0.15, z + 0.005], [0, 0, Math.PI / 2]);
+      }
+    }
+    // A smiling flag: a friendly pirate.
+    k.ball(0.06, '#ffffff', [0, 0.51, 0.115], [1, 0.95, 0.15]);
+    k.eyes(0.022, 0.52, 0.122, 0.012);
+    k.smile(0.495, 0.125, 0.022);
+    k.box(0.1, 0.06, 0.005, '#ff5a6e', [0.05, 0.91, 0.06]);
+    k.cyl(0.05, 0.04, 0.05, wood, [0, 0.74, 0.06], [0, 0, 0], 16);
+    for (const s of [-1, 1]) for (let i = 0; i < 4; i++) {
+      k.cyl(0.022, 0.026, 0.07, '#33405c', [s * 0.155, 0.135, -0.22 + i * 0.13], [0, 0, Math.PI / 2], 14);
+      k.box(0.006, 0.055, 0.055, '#ffd23f', [s * 0.143, 0.135, -0.22 + i * 0.13]);
+    }
+    k.cyl(0.01, 0.016, 0.24, '#7a4a2b', [0, 0.31, 0.5], [1.15, 0, 0]);
+    k.ball(0.026, '#ffd23f', [0, 0.24, 0.45]);
+  },
+  sleigh(k) {
+    k.box(0.32, 0.18, 0.5, '#e2453c', [0, 0.24, -0.2]);
+    k.box(0.34, 0.26, 0.06, '#e2453c', [0, 0.36, -0.44], [-0.2, 0, 0]);
+    k.box(0.35, 0.025, 0.54, '#ffd23f', [0, 0.335, -0.2]);
+    for (const s of [-1, 1]) {
+      k.tube([[s * 0.15, 0.04, -0.46], [s * 0.15, 0.04, 0.02], [s * 0.15, 0.1, 0.14], [s * 0.15, 0.24, 0.13], [s * 0.15, 0.24, 0.06]], 0.017, '#ffd23f', 20);
+      for (const z of [-0.36, -0.08]) k.cyl(0.012, 0.012, 0.12, '#ffd23f', [s * 0.15, 0.1, z]);
+      k.tube([[s * 0.12, 0.3, 0.05], [s * 0.1, 0.32, 0.2], [s * 0.08, 0.3, 0.32]], 0.008, '#8a5a3b', 10);
+    }
+    [['#7c5cff', -0.08, 0.4, -0.24], ['#69db7c', 0.07, 0.4, -0.3], ['#4dabf7', 0, 0.5, -0.28], ['#ff8fc7', 0.05, 0.39, -0.1]].forEach(([c, x, y, z]) => {
+      k.box(0.13, 0.12, 0.13, c as string, [x as number, y as number, z as number]);
+      k.box(0.135, 0.125, 0.026, '#ffe066', [x as number, y as number, z as number]);
+    });
+    // The reindeer that pulls it.
+    k.ball(0.1, '#b57a48', [0, 0.28, 0.42], [0.85, 0.85, 1.35]);
+    for (const x of [-1, 1]) for (const z of [-1, 1]) k.cyl(0.018, 0.014, 0.17, '#8a5a35', [x * 0.05, 0.14, 0.42 + z * 0.08], [z * 0.5, 0, 0]);
+    k.cyl(0.035, 0.05, 0.13, '#b57a48', [0, 0.38, 0.54], [0.5, 0, 0]);
+    k.ball(0.068, '#b57a48', [0, 0.46, 0.59], [0.9, 0.9, 1.2]);
+    k.ball(0.028, '#ff4d4d', [0, 0.45, 0.68]);
+    k.eyes(0.036, 0.48, 0.645, 0.014);
+    for (const s of [-1, 1]) k.tube([[s * 0.025, 0.51, 0.57], [s * 0.06, 0.58, 0.56], [s * 0.11, 0.65, 0.58]], 0.009, '#e8c9a0', 8);
+  },
+  snowcloud(k) {
+    for (const [x, y, z, r] of [[0, 0.55, 0, 0.28], [0.28, 0.5, 0, 0.22], [-0.28, 0.5, 0, 0.23], [0.12, 0.7, 0, 0.2], [-0.14, 0.68, 0, 0.2], [0.44, 0.45, 0, 0.14], [-0.45, 0.45, 0, 0.14], [0, 0.46, 0.17, 0.18]] as const) k.ball(r, '#dfeaff', [x, y, z]);
+    ring(9, (a, i) => {
+      const [x, y, z] = [-0.36 + i * 0.09, 0.1 + ((i * 5) % 4) * 0.055, Math.sin(a) * 0.12];
+      for (let q = 0; q < 3; q++) k.box(0.075, 0.011, 0.011, '#ffffff', [x, y, z], [0, 0, (q / 3) * Math.PI]);
+    });
+    k.eyes(0.08, 0.55, 0.32, 0.034);
+    k.smile(0.45, 0.34, 0.05);
+    k.blush(0.16, 0.47, 0.31, 0.03);
+  },
+  iceberg(k) {
+    k.add(new THREE.IcosahedronGeometry(0.36, 1), '#bfe6ff', [0, 0.3, 0], [1.25, 0.9, 1]);
+    k.add(new THREE.ConeGeometry(0.24, 0.55, 7), '#dff4ff', [-0.12, 0.62, -0.04], 1, [0, 0.4, 0.08]);
+    k.add(new THREE.ConeGeometry(0.17, 0.4, 6), '#cdebff', [0.17, 0.54, 0.02], 1, [0, 0, -0.12]);
+    k.add(new THREE.CylinderGeometry(0.44, 0.38, 0.09, 9), '#eefaff', [0, 0.12, 0], [1.1, 1, 0.95]);
+    for (const [x, z, s] of [[0.24, 0.3, 1], [0.12, 0.35, 0.8], [-0.26, 0.3, 0.9]] as const) {
+      k.ball(0.055 * s, '#2b2f55', [x, 0.22, z], [0.9, 1.35, 0.85]);
+      k.ball(0.04 * s, '#ffffff', [x, 0.21, z + 0.022 * s], [0.85, 1.3, 0.7]);
+      k.cone(0.012, 0.03, '#ff9d3d', [x, 0.255, z + 0.055 * s], [Math.PI / 2, 0, 0], 8);
+    }
+    k.eyes(0.09, 0.4, 0.335, 0.036);
+    k.smile(0.3, 0.362, 0.055);
+  },
+  icecastle(k) {
+    for (const [x, z, r] of [[0, 0, 0.42], [0.28, 0.12, 0.22], [-0.28, 0.1, 0.24], [0, 0.26, 0.22]] as const) k.ball(r, '#eefaff', [x, 0.06, z], [1, 0.34, 1]);
+    const wall = '#a9dcff';
+    k.box(0.42, 0.24, 0.3, wall, [0, 0.28, 0]);
+    const spire = (x: number, z: number, h: number, r: number) => {
+      k.cyl(r, r * 1.15, h, '#c9ebff', [x, 0.16 + h / 2, z], [0, 0.3, 0], 6);
+      k.cone(r * 1.35, r * 4.4, '#7fb8ff', [x, 0.16 + h + r * 2.15, z], [0, 0.3, 0], 6);
+      k.ball(0.016, '#ffffff', [x, 0.16 + h + r * 4.4, z]);
+      for (let i = 0; i < 2; i++) k.box(r * 0.5, 0.05, 0.01, '#fff3b0', [x, 0.16 + h * (0.45 + i * 0.3), z + r * 0.98]);
+    };
+    spire(-0.23, 0.12, 0.34, 0.055);
+    spire(0.23, 0.12, 0.34, 0.055);
+    spire(-0.21, -0.14, 0.44, 0.055);
+    spire(0.21, -0.14, 0.44, 0.055);
+    spire(0, -0.04, 0.54, 0.075);
+    k.box(0.1, 0.13, 0.014, '#5b8def', [0, 0.225, 0.153]);
+    for (const s of [-1, 1]) k.box(0.05, 0.05, 0.01, '#fff3b0', [s * 0.12, 0.31, 0.153]);
+    ring(8, (a) => k.add(new THREE.ConeGeometry(0.03, 0.16, 5), '#dff4ff', [Math.cos(a) * 0.4, 0.17, Math.sin(a) * 0.36], 1, [Math.sin(a) * 0.4, 0, -Math.cos(a) * 0.4]));
+    k.eyes(0.04, 0.52, 0.045, 0.017);
+    k.smile(0.475, 0.045, 0.024);
+  },
+  comet(k) {
+    k.ball(0.22, '#ffe066', [0, 0.5, 0.25]);
+    ring(5, (a, i) => k.cone(0.075, 0.18, '#ffc414', [Math.cos(a + 0.3) * 0.22, 0.5 + Math.sin(a + 0.3) * 0.22, 0.25], [0, 0, a + 0.3 - Math.PI / 2], 10 + (i % 2)));
+    ['#ff7ab8', '#ffb02e', '#6fd3ff', '#b197fc', '#ffffff'].forEach((c, i) => {
+      const y = 0.5 + (i - 2) * 0.075;
+      k.tube([[0, y, 0.12], [0.02 * (i - 2), y + 0.01, -0.12], [0.05 * (i - 2), y + (i - 2) * 0.05, -0.42 - (i % 2) * 0.1]], 0.036 - (i % 2) * 0.008, c, 16);
+      k.ball(0.037 - (i % 2) * 0.008, c, [0.05 * (i - 2), y + (i - 2) * 0.05, -0.42 - (i % 2) * 0.1], 1, [0, 0, 0], 12);
+    });
+    k.eyes(0.075, 0.54, 0.45, 0.03);
+    k.smile(0.45, 0.465, 0.05);
+    k.blush(0.14, 0.46, 0.43, 0.026);
+  },
+  mothership(k) {
+    k.add(new THREE.LatheGeometry(new THREE.SplineCurve([[0.02, 0.2], [0.24, 0.22], [0.5, 0.34], [0.5, 0.38], [0.3, 0.46], [0.2, 0.48]].map(([x, y]) => new THREE.Vector2(x, y))).getPoints(24), 48), '#9a7bff');
+    k.torus(0.5, 0.036, '#ff7ab8', [0, 0.36, 0], [Math.PI / 2, 0, 0], TAU, 56);
+    k.ball(0.21, '#9fe8ff', [0, 0.48, 0], [1, 0.9, 1]);
+    ring(14, (a, i) => k.ball(0.028, i % 2 ? '#fff3b0' : '#ffffff', [Math.cos(a) * 0.52, 0.36, Math.sin(a) * 0.52]));
+    ring(8, (a) => k.ball(0.036, '#fff3b0', [Math.cos(a) * 0.36, 0.44, Math.sin(a) * 0.36], [1, 0.6, 1]));
+    for (const s of [-1, 0, 1]) {
+      k.ball(0.06, '#7be05a', [s * 0.1, 0.55 - Math.abs(s) * 0.03, 0.12 - Math.abs(s) * 0.03], [1, 1.05, 0.9]);
+      for (const e of [-1, 1]) k.ball(0.014, '#2b2140', [s * 0.1 + e * 0.022, 0.565 - Math.abs(s) * 0.03, 0.172 - Math.abs(s) * 0.03]);
+    }
+    ring(3, (a) => k.cyl(0.014, 0.02, 0.2, '#d9ccff', [Math.cos(a) * 0.27, 0.13, Math.sin(a) * 0.27], [Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35]));
+  },
+  donutplanet(k) {
+    k.torus(0.36, 0.17, '#e0a560', [0, 0.5, 0], [0.5, 0, 0], TAU, 56);
+    k.torus(0.36, 0.163, '#ff8fc7', [0, 0.515, 0.03], [0.5, 0, 0], TAU, 56);
+    ring(26, (a, i) => {
+      const r = 0.36 + (i % 3 - 1) * 0.08;
+      const p = new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0.185 - Math.abs((i % 3) - 1) * 0.025).applyEuler(new THREE.Euler(0.5, 0, 0));
+      k.box(0.05, 0.015, 0.015, ['#ffffff', '#ffe066', '#7cc4ff', '#8ce99a', '#b197fc'][i % 5], [p.x, 0.52 + p.y, p.z + 0.02], [0.5, 0, a * 3]);
+    });
+    k.ball(0.06, '#ffe28a', [0.56, 0.86, 0]);
+    k.ball(0.04, '#9fe8ff', [-0.58, 0.24, 0.1]);
+  },
+  candyplanet(k) {
+    for (let i = 0; i < 12; i++) k.add(new THREE.SphereGeometry(0.34, 5, 24, (i / 12) * TAU, TAU / 12), i % 2 ? '#ffffff' : '#ff6fa5', [0, 0.5, 0], 1, [0.35, 0, 0.3]);
+    for (const s of [-1, 1]) {
+      k.cone(0.17, 0.24, '#ffb3d1', [s * 0.44, 0.5 + s * 0.13, 0], [0, 0, s * (Math.PI / 2 + 0.3)], 22);
+      k.torus(0.13, 0.02, '#ffffff', [s * 0.53, 0.5 + s * 0.16, 0], [0, Math.PI / 2, s * 0.3], TAU, 22);
+    }
+    ring(12, (a, i) => k.ball(0.028, ['#ffe066', '#6fd3ff', '#8ce99a'][i % 3], [Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.16, Math.sin(a) * 0.46]));
+    k.eyes(0.1, 0.56, 0.32, 0.038);
+    k.smile(0.45, 0.335, 0.06);
+  },
+  galaxy(k) {
+    k.ball(0.13, '#fff3b0', [0, 0.3, 0], [1, 0.8, 1]);
+    const c = ['#ff8fe0', '#9fe8ff', '#b197fc', '#ffffff', '#ffe28a'];
+    for (let arm = 0; arm < 4; arm++)
+      for (let i = 0; i < 26; i++) {
+        const q = i / 26;
+        const a = (arm / 4) * TAU + q * 4.2;
+        const r = 0.1 + q * 0.42;
+        const w = 0.5 + 0.5 * Math.sin(i * 12.9 + arm * 4);
+        k.ball(0.048 * (1.15 - q * 0.75) * (0.6 + w * 0.6), c[(i + arm) % 5], [Math.cos(a) * r + (w - 0.5) * 0.04, 0.3 + (w - 0.5) * 0.05, Math.sin(a) * r], 1, [0, 0, 0], 9);
+      }
+    ring(5, (a, i) => k.cone(0.02, 0.07, '#ffd23f', [Math.cos(a) * 0.34, 0.5 + (i % 2) * 0.09, Math.sin(a) * 0.3], [0, 0, a], 5));
+    k.eyes(0.05, 0.34, 0.125, 0.02);
+    k.smile(0.28, 0.13, 0.03);
+  },
 };
 
 export const MODEL_IDS = Object.keys(BUILD);
 
 const GOLD = [new THREE.Color('#ffce3a'), new THREE.Color('#fff0a0'), new THREE.Color('#e09a1c')];
+
+/** Colours of windows and lamps: they light up in the evening. */
+const LIT = ['#fff3b0', '#ffe98a', '#fff6b0', '#fff6a8', '#ffe066', '#8ed8ff', '#bfe9ff', '#a5d8ff'].map((c) => new THREE.Color(c));
+
+/**
+ * Two things worked out once per model: soft shade where little light goes
+ * (near the ground, under roofs and bellies), and `aLit` = 1 on the windows
+ * and lamps, which shine at night.
+ */
+function shade(g: THREE.BufferGeometry) {
+  const p = g.getAttribute('position');
+  const n = g.getAttribute('normal');
+  const c = g.getAttribute('color') as THREE.BufferAttribute;
+  const lit = new Float32Array(p.count);
+  for (let i = 0; i < p.count; i++) {
+    const [r, gr, b] = [c.getX(i), c.getY(i), c.getZ(i)];
+    if (LIT.some((l) => Math.abs(l.r - r) + Math.abs(l.g - gr) + Math.abs(l.b - b) < 0.02)) lit[i] = 1;
+    const low = Math.min(1, Math.max(0, p.getY(i) / 0.3));
+    const k = lit[i] ? 1 : (0.74 + 0.26 * low * (2 - low)) * (0.86 + 0.14 * (n.getY(i) * 0.5 + 0.5));
+    // Shade is a little warmer and more coloured than black.
+    c.setXYZ(i, r * k, gr * (k * 0.98 + 0.005), b * (k * 0.97 + 0.02));
+  }
+  g.setAttribute('aLit', new THREE.BufferAttribute(lit, 1));
+}
 
 /** One geometry, one unit tall, standing on y = 0, vertex colours. `golden`: the same toy, all in gold. */
 export function itemGeometry(model: string, golden = false): THREE.BufferGeometry {
@@ -506,6 +897,7 @@ export function itemGeometry(model: string, golden = false): THREE.BufferGeometr
   const h = Math.max(b.max.y - b.min.y, (b.max.x - b.min.x) * 0.8, (b.max.z - b.min.z) * 0.7);
   out.translate(-(b.max.x + b.min.x) / 2, -b.min.y, -(b.max.z + b.min.z) / 2);
   out.scale(1 / h, 1 / h, 1 / h);
+  shade(out);
   if (golden) {
     const c = out.getAttribute('color') as THREE.BufferAttribute;
     for (let i = 0; i < c.count; i++) {
@@ -528,6 +920,8 @@ export function farGeometry(src: THREE.BufferGeometry, cells = 12): THREE.Buffer
   const c = src.getAttribute('color');
   const pos: number[] = [];
   const col: number[] = [];
+  const l = src.getAttribute('aLit');
+  const lit: number[] = [];
   const snap = (v: number) => Math.round(v * cells) / cells;
   for (let i = 0; i < p.count; i += 3) {
     const t = [0, 1, 2].map((k) => [snap(p.getX(i + k)), snap(p.getY(i + k)), snap(p.getZ(i + k))]);
@@ -536,9 +930,11 @@ export function farGeometry(src: THREE.BufferGeometry, cells = 12): THREE.Buffer
     for (let k = 0; k < 3; k++) {
       pos.push(...t[k]);
       col.push(c.getX(i + k), c.getY(i + k), c.getZ(i + k));
+      lit.push(l ? l.getX(i + k) : 0);
     }
   }
   const g = new THREE.BufferGeometry();
+  g.setAttribute('aLit', new THREE.Float32BufferAttribute(lit, 1));
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   // Shared corners: smooth, and lighter to draw.

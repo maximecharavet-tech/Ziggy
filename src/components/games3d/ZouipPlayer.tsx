@@ -55,6 +55,11 @@ const T = {
   tooBig: { fr: 'Trop gros pour l’instant ! Attrape d’abord des choses plus petites.', en: 'Too big for now! Catch smaller things first.' },
   ready: { fr: 'Le Méga-Zouip est prêt ! Appuie sur l’éclair !', en: 'The Mega Zouip is ready! Press the lightning!' },
   giant: { fr: 'On est immenses ! Suis la flèche jaune : il reste un géant à soulever !', en: 'We are huge! Follow the yellow arrow: there is one giant left to lift!' },
+  race: { fr: 'Une course ! Passe dans tous les anneaux !', en: 'A race! Fly through all the rings!' },
+  raceWon: { fr: 'Tous les anneaux ! Quel pilote !', en: 'All the rings! What a pilot!' },
+  shower: { fr: 'Une pluie d’étoiles ! Attrape-les !', en: 'A star shower! Catch them!' },
+  skyGiant: { fr: 'On est gigantesques ! Suis la flèche : le géant du ciel nous attend !', en: 'We are gigantic! Follow the arrow: the giant of the sky is waiting!' },
+  next: { fr: 'Monde suivant', en: 'Next world' },
   gold: { fr: 'Oh ! Un ami doré ! Quelle trouvaille !', en: 'Oh! A golden friend! What a find!' },
 } satisfies Record<string, L>;
 
@@ -178,9 +183,10 @@ export function ZouipPlayer() {
           if (e.first) say([tr(T.tooBig, locale)], false);
           break;
         case 'grow': {
-          const line = e.level === 7 ? T.giant : GROW[(e.level - 2) % GROW.length];
+          if (e.level === 8) break; // the sky opens: said with it
+          const line = e.level === 7 ? T.giant : e.level === 10 ? T.skyGiant : GROW[(e.level - 2) % GROW.length];
           pop(tr(line, locale), true);
-          say([tr(line, locale)], e.level === 7);
+          say([tr(line, locale)], e.level === 7 || e.level === 10);
           break;
         }
         case 'wish':
@@ -205,9 +211,25 @@ export function ZouipPlayer() {
         case 'giant':
           pop(`${e.item.type.emoji} ZOUIIIP !`, true);
           break;
-        case 'home':
+        case 'sky':
           pop(tr(w.bravo, locale), true);
-          say([tr(w.bravo, locale), tr(T.end, locale)]);
+          say([tr(w.bravo, locale)]);
+          break;
+        case 'race':
+          pop(`⭕ ${tr(T.race, locale)}`, true);
+          say([tr(T.race, locale)], true, true);
+          break;
+        case 'racewon':
+          pop(`⭕ ${tr(T.raceWon, locale)}`, true);
+          say([tr(T.raceWon, locale)]);
+          break;
+        case 'shower':
+          pop(`🌠 ${tr(T.shower, locale)}`, true);
+          say([tr(T.shower, locale)], false);
+          break;
+        case 'home':
+          pop(tr(w.hooray, locale), true);
+          say([tr(w.hooray, locale), tr(T.end, locale)]);
           break;
       }
     },
@@ -328,6 +350,7 @@ export function ZouipPlayer() {
   const wish = state?.wish ?? null;
   const question = state?.question ?? null;
   const open = paintsFor(save.album.length);
+  const after = WORLDS[(WORLDS.indexOf(world) + 1) % WORLDS.length];
   const ladder = world.items.filter((i) => !i.golden);
 
   return (
@@ -342,7 +365,7 @@ export function ZouipPlayer() {
                 ✕
               </button>
               {/* The saucer's growth: what it can lift now, then the next size. */}
-              <div className="flex min-w-0 flex-1 items-center gap-2" role="progressbar" aria-label={tr(T.size, locale)} aria-valuemin={1} aria-valuemax={7} aria-valuenow={state.level}>
+              <div className="flex min-w-0 flex-1 items-center gap-2" role="progressbar" aria-label={tr(T.size, locale)} aria-valuemin={1} aria-valuemax={10} aria-valuenow={state.level}>
                 <span className="text-2xl sm:text-3xl" aria-hidden="true">
                   {ladder.find((i) => i.cls === state.level)?.emoji}
                 </span>
@@ -352,7 +375,7 @@ export function ZouipPlayer() {
                     style={{ transform: `scaleX(${Math.max(0.04, state.progress)})` }}
                   />
                 </span>
-                {state.level < 7 ? (
+                {state.level !== 7 && state.level < 10 ? (
                   <motion.span key={state.level} initial={reduce ? false : { scale: 0.3 }} animate={{ scale: 1 }} className="text-3xl sm:text-4xl" aria-hidden="true">
                     {ladder.find((i) => i.cls === state.level + 1)?.emoji}
                   </motion.span>
@@ -399,6 +422,32 @@ export function ZouipPlayer() {
                     ))}
                   </span>
                   <SayButton texts={[tr(wishLine(wish.type, wish.need), locale)]} locale={locale} size="sm" />
+                </motion.div>
+              ) : null}
+              {state.ringN > 0 && flying ? (
+                <motion.div
+                  key="race"
+                  initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0 }}
+                  role="img"
+                  aria-label={`${state.ringN - state.rings} / ${state.ringN}`}
+                  className="flex items-center gap-1 rounded-[1.6rem] bg-white/90 px-4 py-2 shadow-lg ring-2 ring-[#ffe066]"
+                >
+                  {Array.from({ length: state.ringN }, (_, i) => (
+                    <span key={i} aria-hidden="true" className={`h-6 w-6 rounded-full border-[5px] sm:h-7 sm:w-7 ${i < state.ringN - state.rings ? 'border-[#ffb400] bg-[#fff2b8]' : 'border-[#cfd9ea]'}`} />
+                  ))}
+                </motion.div>
+              ) : null}
+              {state.stars >= 0 && flying ? (
+                <motion.div
+                  key="shower"
+                  initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="rounded-[1.6rem] bg-[#1c2f66]/90 px-5 py-1.5 font-display text-3xl font-bold text-[#ffe066] shadow-lg ring-2 ring-[#ffe066]"
+                >
+                  ⭐ {state.stars}
                 </motion.div>
               ) : null}
               {question && flying ? (
@@ -517,7 +566,7 @@ export function ZouipPlayer() {
                 <p className="mt-3 text-sm font-bold text-[#4d5f86]">
                   {tr(T.fresh, locale)} ({save.album.length} / {ALBUM_TOTAL})
                 </p>
-                <ul className="mt-1 flex max-h-40 flex-wrap justify-center gap-1.5 overflow-y-auto">
+                <ul className="mt-1 flex max-h-28 flex-wrap sm:max-h-40 justify-center gap-1.5 overflow-y-auto">
                   {found.map((id) => {
                     const it = itemOf(id);
                     return it ? (
@@ -535,7 +584,10 @@ export function ZouipPlayer() {
               <MomentChips moments={outcome.magic} locale={locale} />
             </div>
             <div className="mt-4 flex flex-wrap justify-center gap-3">
-              <button type="button" data-tv-autofocus="" onClick={toWorlds} className="min-h-14 rounded-full bg-[#5b45d6] px-6 py-3 font-display text-lg font-bold text-white shadow-lg">
+              <button type="button" data-tv-autofocus="" onClick={() => void start(after)} className="min-h-16 rounded-full bg-[#5b45d6] px-7 py-3 font-display text-xl font-bold text-white shadow-lg">
+                {after.emoji} {tr(T.next, locale)} ▶
+              </button>
+              <button type="button" onClick={toWorlds} className="min-h-14 rounded-full bg-[#eaf4ff] px-6 py-3 font-display text-lg font-bold text-[#355a9c]">
                 🌍 {tr(T.worlds, locale)}
               </button>
               <button type="button" onClick={() => void start(world)} className="min-h-14 rounded-full bg-[#ffe066] px-6 py-3 font-display text-lg font-bold shadow">

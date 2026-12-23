@@ -1,5 +1,5 @@
 //! What the camera sees, ready for the graphics chip: one 4×4 matrix per
-//! visible thing, sorted by kind and by level of detail, plus their shadows.
+//! visible thing, sorted by kind and by level of detail (three), plus their shadows.
 //! Nothing is allocated here: the buffers are made once and reused.
 
 use crate::sim::{home_flight, Phase, Sim};
@@ -11,11 +11,16 @@ pub struct View {
     pub t: f32,
     /// 1, or less with reduced motion.
     pub motion: f32,
-    /// Smaller things are not drawn at all; smaller than `near` → the simple model.
+    /// Smaller things are not drawn at all.
     pub tiny: f32,
+    /// Where the camera is, and how big (size ÷ distance) a thing must look to deserve its full model, or its simple one.
+    pub cam: [f32; 3],
     pub near: f32,
+    pub mini: f32,
     /// Margin around a thing (its shadow can enter the picture first).
     pub margin: f32,
+    /// There is something to throw a shadow on around the island too (the sea).
+    pub floor: bool,
     /// Saucers as drawn: x, z, height of the hatch.
     pub ships: [[f32; 3]; 2],
     /// Six planes (nx, ny, nz, d) of the view.
@@ -30,8 +35,10 @@ pub struct Drawing {
     pub first: Vec<u32>,
     pub near: Vec<f32>,
     pub far: Vec<f32>,
+    pub mini: Vec<f32>,
     pub near_n: Vec<u32>,
     pub far_n: Vec<u32>,
+    pub mini_n: Vec<u32>,
     pub blobs: Vec<f32>,
     pub blob_n: u32,
     pub landings: Vec<Landing>,
@@ -52,8 +59,10 @@ impl Drawing {
             first,
             near: vec![0.0; n * 16],
             far: vec![0.0; n * 16],
+            mini: vec![0.0; n * 16],
             near_n: vec![0; kinds],
             far_n: vec![0; kinds],
+            mini_n: vec![0; kinds],
             blobs: vec![0.0; n * 16],
             blob_n: 0,
             landings: Vec::with_capacity(64),
@@ -63,6 +72,7 @@ impl Drawing {
     pub fn update(&mut self, sim: &mut Sim, v: &View) {
         self.near_n.fill(0);
         self.far_n.fill(0);
+        self.mini_n.fill(0);
         self.blob_n = 0;
         self.landings.clear();
         let fly = sim.phase == Phase::Fly;
@@ -105,7 +115,7 @@ impl Drawing {
                     x = it.px + (s[0] - it.px) * go + a.cos() * wide;
                     z = it.pz + (s[1] - it.pz) * go + a.sin() * wide;
                     y += (s[2] - y) * e;
-                    size *= 1.0 - e * if it.cls == 7 { 0.93 } else { 0.8 };
+                    size *= 1.0 - e * if it.cls >= 7 { 0.93 } else { 0.8 };
                     yaw += t * 9.0 * v.motion.max(0.2);
                     tx += (t * 6.0).sin() * 0.55 * v.motion;
                     tz += (t * 5.0 + it.phase).cos() * 0.35 * t * v.motion;
@@ -143,13 +153,21 @@ impl Drawing {
                     }
                 }
             }
-            let (list, count) =
-                if size < v.near { (&mut self.far, &mut self.far_n) } else { (&mut self.near, &mut self.near_n) };
+            let look =
+                size / ((x - v.cam[0]).powi(2) + (y - v.cam[1]).powi(2) + (z - v.cam[2]).powi(2)).sqrt().max(0.1);
+            let (list, count) = if look < v.mini {
+                (&mut self.mini, &mut self.mini_n)
+            } else if look < v.near {
+                (&mut self.far, &mut self.far_n)
+            } else {
+                (&mut self.near, &mut self.near_n)
+            };
             let kind = it.kind as usize;
             let at = (self.first[kind] + count[kind]) as usize * 16;
             count[kind] += 1;
             matrix(&mut list[at..at + 16], [x, y, z], yaw, tx, tz, size / sq.sqrt(), size * sq);
-            if y < it.size * 2.0 {
+            // No shadow in the empty sky.
+            if y < it.size * 2.0 && (v.floor || x * x + z * z < 84.0 * 84.0) {
                 let w = it.size * k.foot * (1.0 - 0.3 * (y / it.size).clamp(0.0, 1.0));
                 let b = self.blob_n as usize * 16;
                 let m = &mut self.blobs[b..b + 16];

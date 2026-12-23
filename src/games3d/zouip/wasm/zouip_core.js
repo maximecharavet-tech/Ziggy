@@ -124,6 +124,20 @@ export class Zouip {
     /**
      * @returns {number}
      */
+    mini_n_ptr() {
+        const ret = wasm.zouip_mini_n_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    mini_ptr() {
+        const ret = wasm.zouip_mini_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
     near_n_ptr() {
         const ret = wasm.zouip_near_n_ptr(this.__wbg_ptr);
         return ret >>> 0;

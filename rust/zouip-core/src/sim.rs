@@ -2,12 +2,22 @@
 //! Ziggy makes wishes, the giant goes up and everything comes home.
 
 use crate::rng::Rng;
-use crate::world::{populate, Item, Kind, State, BEAM, MAX_LEVEL, NEED, POINTS, ROAM};
+use crate::world::{populate, Item, Kind, State, BEAM, ISLAND_GIANT, NEED, POINTS, ROAM, SKY_GIANT};
 use std::f32::consts::TAU;
 
 pub const DT: f32 = 1.0 / 60.0;
 const LIFT_TIME: f32 = 0.55;
-pub const FINALE_TIME: f32 = 8.5;
+pub const FINALE_TIME: f32 = 12.0;
+/// Level from which each wish can come: six per flight.
+const WISH_LEVEL: [usize; 6] = [1, 2, 4, 5, 8, 9];
+/// Races through rings: after these many wishes.
+const RACE_AFTER: [u32; 2] = [2, 4];
+const RACE_TIME: f32 = 50.0;
+/// Star showers: on reaching these levels.
+const SHOWER_AT: [usize; 3] = [3, 6, 9];
+const SHOWER_TIME: f32 = 24.0;
+pub const STARS: usize = 40;
+pub const GATES: usize = 8;
 const MEGA_TIME: f32 = 4.0;
 const COMBO_GAP: f32 = 1.3;
 const HINT_AFTER: f32 = 5.0;
@@ -58,6 +68,25 @@ pub struct Wish {
     pub have: u32,
 }
 
+/// A ring to fly through.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Gate {
+    pub x: f32,
+    pub z: f32,
+    pub done: bool,
+}
+
+/// A falling star of a shower.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Star {
+    pub x: f32,
+    pub z: f32,
+    /// Height, in beam radii; then it waits on the ground.
+    pub y: f32,
+    pub wait: f32,
+    pub got: bool,
+}
+
 /// What just happened. `item` numbers index `Sim::items`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
@@ -97,6 +126,25 @@ pub enum Event {
     Giant {
         item: usize,
     },
+    /// The island giant is aboard: the saucer flies up into the sky.
+    Sky,
+    /// A race of rings opens; one ring passed (how many are left); all passed; or it faded away, no matter.
+    Race {
+        n: u32,
+    },
+    Gate {
+        left: u32,
+    },
+    RaceWon,
+    RaceGone,
+    /// A star shower begins; one star caught (the count); it is over.
+    Shower,
+    Star {
+        count: u32,
+    },
+    ShowerEnd {
+        count: u32,
+    },
     Home,
     End,
 }
@@ -124,6 +172,21 @@ pub struct Sim {
     /// Where to go when the child seems lost.
     pub hint: Option<(f32, f32)>,
     pub events: Vec<Event>,
+    pub gates: Vec<Gate>,
+    pub stars: Vec<Star>,
+    pub star_count: u32,
+    pub races_won: u32,
+    races: usize,
+    race_until: f32,
+    showers: usize,
+    shower_at: f32,
+    shower_until: f32,
+    /// Breath of the golden friend, who plays tag.
+    golden_breath: f32,
+    /// When the sky opened, and when its giant went up.
+    sky_at: f32,
+    home_at: f32,
+    golden_speed: f32,
     band: Band,
     skill: u32,
     rng: Rng,
@@ -189,6 +252,19 @@ impl Sim {
             asked: 0,
             hint: None,
             events: Vec::with_capacity(256),
+            gates: Vec::with_capacity(GATES),
+            stars: Vec::with_capacity(STARS),
+            star_count: 0,
+            races_won: 0,
+            races: 0,
+            race_until: 0.0,
+            showers: 0,
+            shower_at: f32::MAX,
+            shower_until: 0.0,
+            golden_breath: 4.0,
+            sky_at: 0.0,
+            home_at: 0.0,
+            golden_speed: 0.0,
             band,
             skill,
             rng,
@@ -210,17 +286,22 @@ impl Sim {
     pub fn beam(&self) -> f32 {
         BEAM[self.level] * if self.mega > 0.0 { 1.9 } else { 1.0 }
     }
-    /// Biggest class the beam lifts right now (the giant only at the last level).
+    /// Biggest class the beam lifts right now (a giant only at its own level, never thanks to Mega-Zouip).
     pub fn power(&self) -> u8 {
-        if self.level < MAX_LEVEL {
-            (self.level + usize::from(self.mega > 0.0)).min(MAX_LEVEL - 1) as u8
-        } else {
-            MAX_LEVEL as u8
+        let level = self.level as u8;
+        if level == ISLAND_GIANT || level == SKY_GIANT {
+            return level;
         }
+        let top = if level < ISLAND_GIANT { ISLAND_GIANT - 1 } else { SKY_GIANT - 1 };
+        (level + u8::from(self.mega > 0.0)).min(top)
+    }
+    /// Only one thing left to do here: lift the giant.
+    pub fn giant_time(&self) -> bool {
+        self.level as u8 == ISLAND_GIANT || self.level as u8 == SKY_GIANT
     }
     /// Progress to the next size, 0–1.
     pub fn progress(&self) -> f32 {
-        if self.level >= MAX_LEVEL {
+        if self.giant_time() {
             1.0
         } else {
             (self.fill / NEED[self.level]).min(1.0)
@@ -234,10 +315,14 @@ impl Sim {
         } else {
             1.0
         };
-        4.6 * BEAM[self.level].powf(0.82) * k
+        // Up in the sky everything is huge, and glides.
+        let glide = if self.level as u8 > ISLAND_GIANT { 0.6 } else { 1.0 };
+        4.6 * BEAM[self.level].powf(0.82) * k * glide
     }
-    pub fn giant(&self) -> usize {
-        self.items.iter().position(|i| i.cls == 7).expect("every island has a giant")
+
+    /// Seconds spent in the sky.
+    pub fn sky_time(&self) -> f32 {
+        self.home_at - self.sky_at
     }
 
     pub fn use_mega(&mut self) -> bool {
@@ -277,6 +362,8 @@ impl Sim {
         self.lifting();
         self.wishes();
         self.pop_bubbles();
+        self.race();
+        self.shower();
         self.find_hint();
     }
 
@@ -341,6 +428,7 @@ impl Sim {
         }
         let beam = BEAM[self.level];
         let power = self.power();
+        self.golden_speed = self.speed() * 0.8;
         for i in 0..self.items.len() {
             if self.items[i].state != State::Idle {
                 continue;
@@ -380,6 +468,22 @@ impl Sim {
                 let turn = (it.yaw_to - it.yaw + TAU * 1.5).rem_euclid(TAU) - TAU / 2.0;
                 it.yaw += turn * (1.0 - (-DT * 5.0).exp());
             }
+            if kind.golden && it.cls <= power && self.golden_breath > 0.0 {
+                // Tag! It runs away, laughing, until it is out of breath.
+                let s = self.saucers[0];
+                let d = dist(s.x, s.z, it.x, it.z);
+                if d < beam * 4.0 {
+                    self.golden_breath -= DT;
+                    let v = self.golden_speed;
+                    let k = DT * 9.0;
+                    let (ux, uz) = ((it.x - s.x) / d.max(0.1), (it.z - s.z) / d.max(0.1));
+                    // It curls around instead of running straight to the edge.
+                    let swing = (self.time * 1.7).sin() * 0.8;
+                    it.vx += ((ux - uz * swing) * v - it.vx) * k;
+                    it.vz += ((uz + ux * swing) * v - it.vz) * k;
+                    it.yaw_to = it.vx.atan2(it.vz);
+                }
+            }
             // Friction, then the move.
             let f = (-DT * 5.0).exp();
             it.vx *= f;
@@ -392,7 +496,7 @@ impl Sim {
             it.z += it.vz * DT;
             let d = (it.x * it.x + it.z * it.z).sqrt();
             let edge = crate::world::WORLD_RADIUS - it.size * 0.4;
-            if d > edge && it.cls < 7 {
+            if d > edge && it.cls < ISLAND_GIANT {
                 it.x *= edge / d;
                 it.z *= edge / d;
             }
@@ -500,7 +604,7 @@ impl Sim {
         it.px = it.x;
         it.pz = it.z;
         it.wobble = 0.0;
-        let giant = it.cls == 7;
+        let giant = it.cls == ISLAND_GIANT || it.cls == SKY_GIANT;
         self.last_pick = self.time;
         if giant {
             self.events.push(Event::Giant { item: i });
@@ -513,7 +617,12 @@ impl Sim {
             if it.state != State::Lift {
                 continue;
             }
-            it.t += DT / if it.cls == 7 { 2.6 } else { LIFT_TIME + it.cls as f32 * 0.05 };
+            it.t += DT
+                / match it.cls {
+                    ISLAND_GIANT => 2.8,
+                    SKY_GIANT => 3.6,
+                    c => LIFT_TIME + c as f32 * 0.05,
+                };
             if it.t >= 1.0 {
                 self.swallow(i);
             }
@@ -532,7 +641,9 @@ impl Sim {
         self.combo = if self.time - self.last_lift < COMBO_GAP { self.combo + 1 } else { 0 };
         self.last_lift = self.time;
         self.events.push(Event::Zouip { item: i, combo: self.combo });
-        if cls == 7 {
+        if cls == SKY_GIANT {
+            self.gates.clear();
+            self.stars.clear();
             self.phase = Phase::Finale;
             self.finale_t = 0.0;
             self.wish = None;
@@ -541,10 +652,30 @@ impl Sim {
             self.bubbles.clear();
             self.hint = None;
             self.mega = 0.0;
+            self.home_at = self.time;
             self.events.push(Event::Home);
             return;
         }
         if self.phase != Phase::Fly {
+            return;
+        }
+        if cls == ISLAND_GIANT {
+            // The sky opens: everything below looks small now.
+            self.fill = 0.0;
+            self.level = ISLAND_GIANT as usize + 1;
+            if !self.gates.is_empty() {
+                self.gates.clear();
+                self.events.push(Event::RaceGone);
+            }
+            if !self.stars.is_empty() {
+                self.stars.clear();
+                self.events.push(Event::ShowerEnd { count: self.star_count });
+            }
+            self.energy = 1.0;
+            self.wish_at = self.time + 6.0;
+            self.events.push(Event::Grow { level: self.level });
+            self.sky_at = self.time;
+            self.events.push(Event::Sky);
             return;
         }
         if self.mega <= 0.0 && self.energy < 1.0 {
@@ -565,11 +696,20 @@ impl Sim {
                 }
             }
         }
-        self.fill += POINTS[cls as usize];
-        while self.level < MAX_LEVEL && self.fill >= NEED[self.level] {
+        self.feed(POINTS[cls as usize]);
+    }
+
+    /// Grows, a little or a level.
+    fn feed(&mut self, points: f32) {
+        self.fill += points;
+        while !self.giant_time() && self.fill >= NEED[self.level] {
             self.fill -= NEED[self.level];
             self.level += 1;
             self.events.push(Event::Grow { level: self.level });
+            if self.showers < SHOWER_AT.len() && self.level == SHOWER_AT[self.showers] {
+                self.showers += 1;
+                self.shower_at = self.time + 2.5;
+            }
             // A wish not started yet for something now tiny: Ziggy will wish for something else.
             if self.wish.is_some_and(|w| w.have == 0 && (self.kinds[w.kind as usize].cls as usize) + 1 < self.level) {
                 self.wish = None;
@@ -580,18 +720,25 @@ impl Sim {
 
     /* ───────────── Wishes and questions ───────────── */
 
-    /// Three wishes per flight, one for each stage of growth.
+    /// Six wishes per flight, along the growth.
     fn wishes(&mut self) {
+        let next = WISH_LEVEL.get(self.wish_index as usize).copied().unwrap_or(usize::MAX);
         if self.wish.is_some()
             || self.waiting
             || self.answer.is_some()
-            || self.wish_index >= 3
+            || !self.gates.is_empty()
             || self.time < self.wish_at
-            || self.level >= MAX_LEVEL
+            || self.giant_time()
         {
             return;
         }
-        if self.level < 1 + self.wish_index as usize * 2 {
+        // A race of rings, between two wishes.
+        if RACE_AFTER.get(self.races) == Some(&self.wish_index) {
+            self.races += 1;
+            self.open_race();
+            return;
+        }
+        if self.level < next {
             return;
         }
         let mut left = [0u32; 64];
@@ -614,6 +761,12 @@ impl Sim {
             Band::Little => (2, if self.skill >= 2 { 5 } else { 3 }),
             Band::Middle => (3, 6),
             Band::Big => (4, 7),
+        };
+        // Things of the sky are few and huge.
+        let (lo, hi) = if self.kinds[k].cls > ISLAND_GIANT {
+            (2, if self.band == Band::Little { 2 } else { 3 })
+        } else {
+            (lo, hi)
         };
         let need = (lo + self.rng.below(hi - lo + 1)).min(left[k] as usize - 1).max(2) as u32;
         let wish = Wish { kind: k as u8, need, have: 0 };
@@ -688,7 +841,7 @@ impl Sim {
                 self.answer = None;
                 self.bubbles.clear();
                 self.wish_index += 1;
-                self.wish_at = self.time + 6.0;
+                self.wish_at = self.time + 4.5;
                 self.energy = 1.0;
                 self.events.push(Event::Right { first_try: self.tries == 0 });
                 self.events.push(Event::MegaReady);
@@ -698,6 +851,122 @@ impl Sim {
             self.tries += 1;
             self.mistakes += 1;
             self.events.push(Event::Wrong { value: b.value, tries: self.tries });
+        }
+    }
+
+    /* ───────────── Rings and star showers ───────────── */
+
+    /// A winding path of rings, starting in front of the first saucer.
+    fn open_race(&mut self) {
+        let r = BEAM[self.level];
+        let edge = ROAM[self.level] - r;
+        let s = self.saucers[0];
+        let (mut x, mut z) = (s.x, s.z);
+        // Towards the middle when we are far out, else anywhere.
+        let mut a = if s.x.hypot(s.z) > edge * 0.5 { (-s.z).atan2(-s.x) } else { self.rng.unit() * TAU };
+        self.gates.clear();
+        for i in 0..GATES {
+            a += self.rng.range(-0.75, 0.75);
+            let step = r * if i == 0 { 4.0 } else { 3.6 };
+            for _ in 0..24 {
+                if (x + a.cos() * step).hypot(z + a.sin() * step) < edge {
+                    break;
+                }
+                a += 0.3;
+            }
+            x += a.cos() * step;
+            z += a.sin() * step;
+            self.gates.push(Gate { x, z, done: false });
+        }
+        self.race_until = self.time + RACE_TIME;
+        self.events.push(Event::Race { n: GATES as u32 });
+    }
+
+    fn race(&mut self) {
+        if self.gates.is_empty() {
+            return;
+        }
+        let r = BEAM[self.level];
+        for i in 0..self.gates.len() {
+            let g = self.gates[i];
+            // Any order is fine.
+            if !g.done && self.saucers.iter().any(|s| dist(s.x, s.z, g.x, g.z) < r * 1.05) {
+                self.gates[i].done = true;
+                let left = self.gates.iter().filter(|g| !g.done).count() as u32;
+                self.energy = (self.energy + 0.12).min(1.0);
+                self.events.push(Event::Gate { left });
+            }
+        }
+        if self.gates.iter().all(|g| g.done) {
+            self.gates.clear();
+            self.races_won += 1;
+            self.energy = 1.0;
+            self.wish_at = self.time + 5.0;
+            self.events.push(Event::RaceWon);
+            self.events.push(Event::MegaReady);
+        } else if self.time > self.race_until {
+            // Not interested? The rings fade away, and nothing is said about it.
+            self.gates.clear();
+            self.wish_at = self.time + 3.0;
+            self.events.push(Event::RaceGone);
+        }
+    }
+
+    fn shower(&mut self) {
+        let r = BEAM[self.level];
+        if self.time >= self.shower_at {
+            self.shower_at = f32::MAX;
+            self.shower_until = self.time + SHOWER_TIME;
+            self.star_count = 0;
+            let s = self.saucers[0];
+            let edge = ROAM[self.level];
+            self.stars.clear();
+            for i in 0..STARS {
+                let a = self.rng.unit() * TAU;
+                let d = r * self.rng.range(1.5, 8.5);
+                let (mut x, mut z) = (s.x + a.cos() * d, s.z + a.sin() * d);
+                let q = x.hypot(z);
+                if q > edge {
+                    x *= edge / q;
+                    z *= edge / q;
+                }
+                self.stars.push(Star { x, z, y: 9.0, wait: i as f32 * 0.3, got: false });
+            }
+            self.events.push(Event::Shower);
+        }
+        if self.stars.is_empty() {
+            return;
+        }
+        let mut fed = 0;
+        for s in &mut self.stars {
+            if s.got {
+                continue;
+            }
+            s.wait -= DT;
+            if s.wait > 0.0 {
+                continue;
+            }
+            s.y = (s.y - DT * 4.2).max(0.0);
+            let near = self.saucers.iter().map(|q| dist(q.x, q.z, s.x, s.z)).fold(f32::MAX, f32::min);
+            if s.y < 1.6 && near < r * 1.25 {
+                s.got = true;
+                fed += 1;
+            }
+        }
+        for _ in 0..fed {
+            self.star_count += 1;
+            self.last_lift = self.time;
+            self.energy = (self.energy + 0.04).min(1.0);
+            let n = self.star_count;
+            self.events.push(Event::Star { count: n });
+            // In the sky, stars are for the fun: the few big things there make it grow.
+            let share = if self.level as u8 > ISLAND_GIANT { 0.05 } else { 0.25 };
+            self.feed(POINTS[self.level] * share);
+        }
+        if self.time > self.shower_until || self.stars.iter().all(|s| s.got) {
+            self.stars.clear();
+            let count = self.star_count;
+            self.events.push(Event::ShowerEnd { count });
         }
     }
 
@@ -711,10 +980,14 @@ impl Sim {
             }
             return;
         }
-        if self.level < MAX_LEVEL && self.time - self.last_lift < HINT_AFTER && self.wish.is_none() {
+        let s = self.saucers[0];
+        if let Some(g) = self.gates.iter().find(|g| !g.done) {
+            self.hint = Some((g.x, g.z));
             return;
         }
-        let s = self.saucers[0];
+        if !self.giant_time() && self.time - self.last_lift < HINT_AFTER && self.wish.is_none() {
+            return;
+        }
         let near = |ok: &dyn Fn(&Item) -> bool| {
             self.items
                 .iter()
@@ -723,8 +996,8 @@ impl Sim {
                 .map(|i| (i.x, i.z))
         };
         let lv = self.level as u8;
-        self.hint = if self.level >= MAX_LEVEL {
-            near(&|i| i.cls == 7)
+        self.hint = if self.giant_time() {
+            near(&|i| i.cls == lv)
         } else {
             self.wish
                 .and_then(|w| near(&|i| i.kind == w.kind))
@@ -736,7 +1009,7 @@ impl Sim {
 
 /// Flight home 0–1 of the thing that arrived `order`-th out of `count`, and the seconds since it landed.
 pub fn home_flight(order: i32, count: u32, finale_t: f32) -> (f32, f32) {
-    let start = 1.2 + (1.0 - order as f32 / (count.max(2) - 1) as f32) * (FINALE_TIME - 4.2);
+    let start = 1.2 + (1.0 - order as f32 / (count.max(2) - 1) as f32) * (FINALE_TIME - 4.4);
     let f = (finale_t - start) / 1.9;
     (f.clamp(0.0, 1.0), ((f - 1.0) * 1.9).max(0.0))
 }

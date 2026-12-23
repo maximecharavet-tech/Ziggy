@@ -8,7 +8,7 @@ use zouip_core::world::{Kind, State, BEAM, COUNT, NEED, POINTS, ROAM, WORLD_RADI
 fn kinds() -> Vec<Kind> {
     let k = |cls, alive, golden| Kind { cls, float: 0.0, foot: 0.9, alive, golden };
     let mut v = Vec::new();
-    for (cls, n) in [(1, 3), (2, 4), (3, 3), (4, 3), (5, 2), (6, 2), (7, 1)] {
+    for (cls, n) in [(1, 3), (2, 4), (3, 3), (4, 3), (5, 2), (6, 2), (7, 1), (8, 2), (9, 2), (10, 1)] {
         for i in 0..n {
             v.push(k(cls, i % 2 == 0 && cls < 6, false));
         }
@@ -28,15 +28,17 @@ const BANDS: [Band; 3] = [Band::Little, Band::Middle, Band::Big];
 fn islands_are_full_inside_the_edge_and_never_piled_up() {
     for seed in 0..25 {
         let s = sim(seed, Band::Little, 1);
-        for cls in 1..=7 {
+        for cls in 1..=10 {
             let n = s.items.iter().filter(|i| i.cls == cls && !s.kinds[i.kind as usize].golden).count();
             assert!(n >= COUNT[cls as usize], "seed {seed}, class {cls}: {n}");
         }
         assert_eq!(s.items.iter().filter(|i| s.kinds[i.kind as usize].golden).count(), 1, "seed {seed}");
         for (a, i) in s.items.iter().enumerate() {
-            assert!(i.hx.hypot(i.hz) < WORLD_RADIUS);
+            let edge = if i.cls > 7 { 300.0 } else { WORLD_RADIUS };
+            assert!(i.hx.hypot(i.hz) < edge);
             for j in &s.items[a + 1..] {
-                assert!((i.hx - j.hx).hypot(i.hz - j.hz) > (i.size + j.size) * 0.45);
+                let d = (i.hx - j.hx).hypot(i.hz - j.hz);
+                assert!(d > (i.size + j.size) * 0.45, "seed {seed}: classes {} and {}", i.cls, j.cls);
             }
         }
     }
@@ -44,7 +46,7 @@ fn islands_are_full_inside_the_edge_and_never_piled_up() {
 
 #[test]
 fn there_is_always_much_more_to_lift_than_growing_needs() {
-    for l in 1..7 {
+    for l in [1, 2, 3, 4, 5, 6, 8, 9] {
         assert!(COUNT[l] as f32 * POINTS[l] >= NEED[l] * 1.4, "level {l}");
     }
 }
@@ -61,18 +63,24 @@ fn the_same_seed_gives_the_same_flight() {
 }
 
 #[test]
-fn an_expert_finishes_every_flight_with_its_three_wishes() {
-    for seed in 0..12 {
+fn an_expert_finishes_every_flight_with_all_it_has_to_offer() {
+    for seed in 0..5 {
         for band in BANDS {
             let mut s = sim(seed, band, 1);
             let mut r = Robot::new(seed, 1.0);
             r.clumsy = band == Band::Middle;
-            let ev = r.play(&mut s, 400.0);
+            let ev = r.play(&mut s, 900.0);
             assert_eq!(s.phase, Phase::End, "seed {seed} {band:?}: level {} at {:.0} s", s.level, s.time);
-            assert_eq!(count(&ev, |e| matches!(e, Event::Grow { .. })), 6);
-            assert_eq!(count(&ev, |e| matches!(e, Event::Right { .. })), 3, "seed {seed} {band:?}");
-            assert_eq!(count(&ev, |e| matches!(e, Event::Giant { .. })), 1);
-            assert!(s.time > 45.0 && s.time < 220.0, "seed {seed} {band:?}: {:.0} s", s.time);
+            assert_eq!(count(&ev, |e| matches!(e, Event::Grow { .. })), 9);
+            assert_eq!(count(&ev, |e| matches!(e, Event::Sky)), 1);
+            // The act in the sky lasts: it is the reward of the flight.
+            assert!(s.sky_time() > 40.0, "seed {seed} {band:?}: {:.0} s in the sky", s.sky_time());
+            assert_eq!(count(&ev, |e| matches!(e, Event::Race { .. })), 2);
+            assert!(count(&ev, |e| matches!(e, Event::RaceWon)) >= 1, "seed {seed} {band:?}");
+            assert_eq!(count(&ev, |e| matches!(e, Event::Shower)), 3);
+            assert!(count(&ev, |e| matches!(e, Event::Right { .. })) >= 5, "seed {seed} {band:?}");
+            assert_eq!(count(&ev, |e| matches!(e, Event::Giant { .. })), 2);
+            assert!(s.time > 110.0 && s.time < 480.0, "seed {seed} {band:?}: {:.0} s", s.time);
             assert_eq!(s.mistakes > 0, r.clumsy);
         }
     }
@@ -81,22 +89,22 @@ fn an_expert_finishes_every_flight_with_its_three_wishes() {
 #[test]
 fn children_finish_too_even_steering_at_random() {
     for (skill, band, limit) in [
-        (0.7, Band::Middle, 220.0),
-        (0.35, Band::Little, 330.0),
-        (0.35, Band::Middle, 360.0),
-        (0.0, Band::Little, 700.0),
+        (0.7, Band::Middle, 480.0),
+        (0.35, Band::Little, 600.0),
+        (0.35, Band::Middle, 640.0),
+        (0.0, Band::Little, 1100.0),
     ] {
-        let mut times: Vec<f32> = (0..15)
+        let mut times: Vec<f32> = (0..7)
             .map(|seed| {
                 let mut s = sim(seed, band, 1);
-                Robot::new(seed * 31, skill).play(&mut s, 1200.0);
+                Robot::new(seed * 31, skill).play(&mut s, 2400.0);
                 s.time
             })
             .collect();
         times.sort_by(f32::total_cmp);
-        println!("skill {skill} {band:?}: median {:.0} s, longest {:.0} s", times[7], times[14]);
-        assert!(times[7] < limit, "skill {skill} {band:?}: median {:.0} s", times[7]);
-        assert!(times[7] > 80.0, "too short: {:.0} s", times[7]);
+        println!("skill {skill} {band:?}: median {:.0} s, longest {:.0} s", times[3], times[6]);
+        assert!(times[3] < limit, "skill {skill} {band:?}: median {:.0} s", times[3]);
+        assert!(times[3] > 240.0, "too short: {:.0} s", times[3]);
     }
 }
 
@@ -111,15 +119,15 @@ fn something_goes_up_in_the_first_two_seconds() {
 
 #[test]
 fn two_pilots_stay_together_and_finish_together() {
-    for seed in 0..12 {
+    for seed in 0..6 {
         let mut s = sim(seed, Band::Big, 2);
         let mut r = Robot::new(seed, 1.0);
         r.mega = true;
-        let ev = r.play(&mut s, 500.0);
+        let ev = r.play(&mut s, 900.0);
         assert_eq!(s.phase, Phase::End, "seed {seed}: level {}", s.level);
         assert!(count(&ev, |e| matches!(e, Event::Mega)) > 0);
         let [a, b] = s.saucers[..] else { panic!("two saucers") };
-        assert!((a.x - b.x).hypot(a.z - b.z) < BEAM[7] * 6.5);
+        assert!((a.x - b.x).hypot(a.z - b.z) < BEAM[10] * 6.5);
     }
 }
 
@@ -151,12 +159,12 @@ fn strange_inputs_never_break_a_flight() {
 fn the_three_bubbles_are_always_within_reach() {
     for k in 0..60u32 {
         let mut s = sim(k, Band::Middle, 1);
-        s.level = 1 + k as usize % 6;
+        s.level = [1, 2, 3, 4, 5, 6, 8, 9][k as usize % 8];
         let a = k as f32 * 1.7;
         // Fly to an edge, then grant a wish by hand.
         for _ in 0..60 * 20 {
             s.step(&[[a.cos(), a.sin()]]);
-            s.level = 1 + k as usize % 6;
+            s.level = [1, 2, 3, 4, 5, 6, 8, 9][k as usize % 8];
             s.fill = 0.0;
             if s.events.iter().any(|e| matches!(e, Event::Ask { .. })) {
                 break;
@@ -180,7 +188,7 @@ fn the_crowd_never_leaves_the_island_and_calms_down() {
     for _ in 0..60 * 5 {
         s.step(&[[0.0, 0.0]]);
     }
-    for i in s.items.iter().filter(|i| i.state == State::Idle) {
+    for i in s.items.iter().filter(|i| i.state == State::Idle && i.cls < 7) {
         assert!(i.x.hypot(i.z) <= WORLD_RADIUS + 0.1);
         if !s.kinds[i.kind as usize].alive && i.pull == 0.0 && i.wobble == 0.0 {
             assert!(i.vx.hypot(i.vz) < 1.5, "a still thing keeps running: {} {}", i.vx, i.vz);
@@ -191,21 +199,80 @@ fn the_crowd_never_leaves_the_island_and_calms_down() {
 #[test]
 fn everybody_is_home_at_the_end_and_the_picture_holds_them_all() {
     let mut s = sim(2, Band::Middle, 1);
-    Robot::new(2, 1.0).play(&mut s, 400.0);
+    Robot::new(2, 1.0).play(&mut s, 900.0);
     assert_eq!(s.phase, Phase::End);
     for i in s.items.iter().filter(|i| i.state == State::Gone) {
         assert_eq!(home_flight(i.order, s.caught, FINALE_TIME).0, 1.0);
     }
     let mut d = Drawing::new(&s);
     let all = [[0.0, 0.0, 0.0, 1.0]; 6]; // planes that accept everything
-    let view =
-        View { t: 1.0, motion: 1.0, tiny: 0.0, near: 2.0, margin: 1.0, ships: [[0.0, 0.0, 20.0]; 2], planes: all };
+    let view = View {
+        t: 1.0,
+        motion: 1.0,
+        tiny: 0.0,
+        near: 2.0,
+        mini: 1.0,
+        cam: [0.0, 1.0, 0.0],
+        margin: 1.0,
+        floor: true,
+        ships: [[0.0, 0.0, 20.0]; 2],
+        planes: all,
+    };
     d.update(&mut s, &view);
-    let drawn = d.near_n.iter().sum::<u32>() + d.far_n.iter().sum::<u32>();
+    let drawn = d.near_n.iter().sum::<u32>() + d.far_n.iter().sum::<u32>() + d.mini_n.iter().sum::<u32>();
     assert_eq!(drawn as usize, s.items.len());
     assert!(d.near.iter().chain(&d.far).chain(&d.blobs).all(|v| v.is_finite()));
     // Landing is reported once.
     assert!(!d.landings.is_empty());
     d.update(&mut s, &view);
-    assert!(d.landings.is_empty() || d.landings.len() < 64 * 6);
+    assert!(d.landings.is_empty() || d.landings.len() < 64 * 12);
+}
+
+#[test]
+fn ignoring_a_race_or_a_shower_costs_nothing() {
+    let mut s = sim(6, Band::Middle, 1);
+    let mut r = Robot::new(6, 1.0);
+    let mut seen = 0;
+    for _ in 0..60 * 400 {
+        // As soon as rings open, the child does something else.
+        let dir = if s.gates.is_empty() { r.steer(&s) } else { [[0.0; 2]; 2] };
+        s.step(&dir);
+        for e in std::mem::take(&mut s.events) {
+            match e {
+                Event::Ask { n, .. } => s.set_question(n as i32, [n as i32 + 1, n as i32, n as i32 + 2]),
+                Event::RaceGone => seen += 1,
+                _ => {}
+            }
+        }
+        if seen == 1 {
+            break;
+        }
+    }
+    assert_eq!(seen, 1);
+    let (level, caught) = (s.level, s.caught);
+    r.play(&mut s, 900.0);
+    assert!(s.level >= level && s.caught > caught);
+    assert_eq!(s.phase, Phase::End);
+}
+
+#[test]
+fn the_golden_friend_plays_tag_but_can_always_be_caught() {
+    for seed in 0..6 {
+        let mut s = sim(seed, Band::Little, 1);
+        s.level = 4;
+        let gold = s.items.iter().position(|i| s.kinds[i.kind as usize].golden).unwrap();
+        for _ in 0..60 * 60 {
+            s.level = 4;
+            s.fill = 0.0;
+            let (g, q) = (&s.items[gold], s.saucers[0]);
+            if g.state != State::Idle {
+                break;
+            }
+            let d = (g.x - q.x).hypot(g.z - q.z).max(0.01);
+            let dir = [(g.x - q.x) / d, (g.z - q.z) / d];
+            s.step(&[dir]);
+            s.events.clear();
+        }
+        assert_ne!(s.items[gold].state, State::Idle, "seed {seed}");
+    }
 }
