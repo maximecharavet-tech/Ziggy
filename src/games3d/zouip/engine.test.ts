@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ALBUM_TOTAL, PAINTS, WORLDS, paintsFor, worldById } from './catalog';
-import { BEAM, MAX_LEVEL, ZouipSim, loadZouipEngine, type ZouipEvent, type ZouipOptions } from './engine';
+import { BEAM, LEVELS, MAX_LEVEL, ZouipSim, loadZouipEngine, type ZouipEvent, type ZouipOptions } from './engine';
 import { deFr, makeQuestion, wishLine, type Band } from './questions';
 
 // The rules themselves are tested in Rust (rust/zouip-core/tests/flight.rs, `npm run zouip:wasm`);
@@ -99,19 +99,24 @@ describe('Zouip engine (WebAssembly)', () => {
 
   it('gives one matrix per visible thing, in the place of its kind', () => {
     const sim = make(1);
-    const blobs = sim.draw({ t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, near: 0.05, mini: 0.02, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES });
+    const blobs = sim.draw({ t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, steps: [0.12, 0.05, 0.03], margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES });
     const sum = (a: Uint32Array) => a.reduce((n, v) => n + v, 0);
-    expect(sum(sim.nearN) + sum(sim.farN) + sum(sim.miniN)).toBe(sim.count);
+    expect(sum(sim.counts)).toBe(sim.count);
     expect(blobs).toBeGreaterThan(sim.count * 0.8);
     expect(sim.first.at(-1)).toBe(sim.count);
-    const k = sim.nearN.findIndex((n) => n > 0);
-    const m = sim.near.subarray(sim.first[k] * 16, sim.first[k] * 16 + 16);
-    expect(m[15]).toBe(1);
-    // Full model: it looks big from the camera.
-    expect(Math.hypot(m[4], m[5], m[6]) / Math.hypot(m[12], m[13] - 2, m[14])).toBeGreaterThan(0.035);
+    expect(sim.matrices.length).toBe((LEVELS + 1) * sim.count * 16);
+    const kinds = WORLDS[1].items.length;
+    const look = (level: number, k: number) => {
+      const m = sim.matrices.subarray((level * sim.count + sim.first[k]) * 16);
+      expect(m[15]).toBe(1);
+      return Math.hypot(m[4], m[5], m[6]) / Math.hypot(m[12], m[13] - 2, m[14]);
+    };
+    // Full models for what looks big from the camera, simple ones for the rest.
+    expect(look(0, sim.counts.findIndex((n) => n > 0))).toBeGreaterThan(0.1);
+    expect(look(LEVELS - 1, sim.counts.subarray((LEVELS - 1) * kinds).findIndex((n) => n > 0))).toBeLessThan(0.034);
     // A view that sees nothing draws nothing.
-    sim.draw({ t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, near: 0.05, mini: 0.02, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES.map((v) => -v * 1000) });
-    expect(sum(sim.nearN) + sum(sim.farN) + sum(sim.miniN)).toBe(0);
+    sim.draw({ t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, steps: [0.12, 0.05, 0.02], margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES.map((v) => -v * 1000) });
+    expect(sum(sim.counts)).toBe(0);
     sim.dispose();
   });
 
@@ -122,14 +127,26 @@ describe('Zouip engine (WebAssembly)', () => {
     const others = Array.from({ length: 24 }, (_, i) => make(i % 5, { seed: i }));
     sim.step(1, [{ dx: 1, dz: 0 }]);
     expect(sim.version).toBeGreaterThan(before);
-    expect(sim.near.length).toBe(sim.count * 16);
+    expect(sim.matrices.length).toBe((LEVELS + 1) * sim.count * 16);
     expect(sim.level).toBe(1);
     [sim, ...others].forEach((s) => s.dispose());
   });
 
+  it('never moves its memory during a flight: the graphics chip keeps reading the same place', () => {
+    const sim = make(1, { players: 2 });
+    const before = sim.version;
+    sim.robot(0.7);
+    for (let i = 0; i < 400 && sim.phase !== 'end'; i++) {
+      sim.auto(60);
+      sim.drain();
+    }
+    expect(sim.version).toBe(before);
+    sim.dispose();
+  });
+
   it('one step and one picture take a tiny part of an image', () => {
     const sim = make(0, { players: 2 });
-    const view = { t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, near: 0.05, mini: 0.02, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES };
+    const view = { t: 1, motion: 1, tiny: 0, cam: { x: 0, y: 2, z: 0 }, steps: [0.12, 0.05, 0.02] as const, margin: 1, ships: [{ x: 0, z: 0, hatch: 2 }], planes: PLANES };
     for (let i = 0; i < 300; i++) sim.step(1, [{ dx: 1, dz: 0 }]);
     const t0 = performance.now();
     for (let i = 0; i < 600; i++) {

@@ -4,6 +4,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'reac
 import { createSandbox, loadSandboxEngine, type EngineEvent, type SandEngine } from '@/games2d/sandbox/engine';
 import { REACTIONS, WORLDS, type Reaction, type Tool, type WorldId } from '@/games2d/sandbox/content';
 import { TIER_SCALE, createTierGovernor, type Tier } from '@/games2d/sandbox/tier';
+import { weakChip } from '@/lib/device-power';
 import { globeNote, pourNote } from './sounds';
 
 const STEP_MS = 1000 / 60;
@@ -220,8 +221,7 @@ export function SandCanvas({
     e.raw.set_night(live.current.night);
     // Quality tier: 3× on capable devices, 2× on small ones. It adapts to what the frames really cost:
     // one tier down when the median stays above the 8 ms budget, back up (with hysteresis) when calm.
-    const cores = navigator.hardwareConcurrency || 4;
-    const governor = createTierGovernor(cores > 4 ? 'high' : 'low', { at: tierRef.current ?? undefined });
+    const governor = createTierGovernor(weakChip() ? 'low' : 'high', { at: tierRef.current ?? undefined });
     let tierNow: Tier = governor.tier;
     const applyTier = (t: Tier, change = true) => {
       tierNow = t;

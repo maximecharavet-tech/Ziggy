@@ -7,6 +7,8 @@
  * event handlers only.
  */
 
+import { weakChip } from '@/lib/device-power';
+
 export const isBrowser = (): boolean => typeof window !== 'undefined' && typeof document !== 'undefined';
 
 /** "Reduce motion" right now (for event handlers; components use `useReducedMotion`). */
@@ -20,16 +22,14 @@ export function reducedMotionNow(): boolean {
 }
 
 /**
- * A weak device: 4 cores or fewer, 4 GB or less, or data saver on. The same
- * rule as `prefersLowPower()` in the 3D kit, without importing three.js into
- * every page (reduced motion is checked separately).
+ * A weak device (`weakChip`, the same rule as the 3D games), 4 GB or less, or
+ * data saver on (reduced motion is checked separately).
  */
 export function isLowPower(): boolean {
   if (!isBrowser()) return true;
   const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean } };
-  const cores = nav.hardwareConcurrency ?? 4;
   const memory = nav.deviceMemory;
-  return cores <= 4 || (typeof memory === 'number' && memory <= 4) || Boolean(nav.connection?.saveData);
+  return weakChip() || (typeof memory === 'number' && memory <= 4) || Boolean(nav.connection?.saveData);
 }
 
 /** A mouse or trackpad that can hover (no hover effects for fingers). */

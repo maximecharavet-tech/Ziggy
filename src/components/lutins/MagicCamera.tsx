@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useLocale } from 'next-intl';
 import { Link } from '@/i18n/navigation';
 import { tr, type L } from '@/lib/i18n-text';
+import { weakChip } from '@/lib/device-power';
 import { useReducedMotion } from '@/lib/use-reduced-motion';
 import { SantaGate, gateGraceValid } from '@/components/santa/parents/SantaGate';
 import { ElfAvatar } from '@/components/lutins/ElfAvatar';
@@ -488,7 +489,7 @@ export function MagicCamera() {
     setProgress(0);
     setError(null);
     try {
-      const low = (navigator.hardwareConcurrency ?? 4) <= 4;
+      const low = weakChip();
       const out = outCanvas(low ? 960 : 1280);
       const clip = await recordCanvas(out, { seconds: 6, fps: 30, draw: () => compose(out, false), onProgress: setProgress });
       const spots = handleRef.current?.spots() ?? [];

@@ -1,5 +1,72 @@
 /* @ts-self-types="./zouip_core.d.ts" */
 
+/**
+ * Lighter versions of a model, one per allowed error (see `mesh`). `soup`: triangles without shared corners,
+ * ten numbers per corner (position, normal, colour, lit).
+ */
+export class Lods {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        LodsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_lods_free(ptr, 0);
+    }
+    /**
+     * @param {number} level
+     * @returns {Uint32Array}
+     */
+    index(level) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.lods_index(retptr, this.__wbg_ptr, level);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {Float32Array} soup
+     * @param {Float32Array} errors
+     */
+    constructor(soup, errors) {
+        const ptr0 = passArrayF32ToWasm0(soup, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF32ToWasm0(errors, wasm.__wbindgen_export2);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.lods_new(ptr0, len0, ptr1, len1);
+        this.__wbg_ptr = ret;
+        LodsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Ten numbers per corner.
+     * @param {number} level
+     * @returns {Float32Array}
+     */
+    verts(level) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.lods_verts(retptr, this.__wbg_ptr, level);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+}
+if (Symbol.dispose) Lods.prototype[Symbol.dispose] = Lods.prototype.free;
+
 export class Zouip {
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
@@ -26,14 +93,15 @@ export class Zouip {
         return ret >>> 0;
     }
     /**
+     * `levels × kinds` numbers of matrices used.
      * @returns {number}
      */
-    blobs_ptr() {
-        const ret = wasm.zouip_blobs_ptr(this.__wbg_ptr);
+    counts_ptr() {
+        const ret = wasm.zouip_counts_ptr(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
-     * Writes the matrices of what is visible, from the view in `io`: t, motion, tiny, near, margin, two ships (x, z, hatch), six planes from 16.
+     * Writes the matrices of what is visible, from the view in `io`: t, motion, tiny, –, margin, two ships (x, z, hatch), floor, –, camera (x, y, z), six planes from 16, steps from 40.
      */
     draw() {
         wasm.zouip_draw(this.__wbg_ptr);
@@ -43,20 +111,6 @@ export class Zouip {
      */
     events_ptr() {
         const ret = wasm.zouip_events_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    far_n_ptr() {
-        const ret = wasm.zouip_far_n_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    far_ptr() {
-        const ret = wasm.zouip_far_ptr(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -122,35 +176,15 @@ export class Zouip {
         return ret >>> 0;
     }
     /**
+     * `(levels + 1) × item_count` matrices: the levels of detail, then the shadows.
      * @returns {number}
      */
-    mini_n_ptr() {
-        const ret = wasm.zouip_mini_n_ptr(this.__wbg_ptr);
+    matrices_ptr() {
+        const ret = wasm.zouip_matrices_ptr(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
-     * @returns {number}
-     */
-    mini_ptr() {
-        const ret = wasm.zouip_mini_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    near_n_ptr() {
-        const ret = wasm.zouip_near_n_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    near_ptr() {
-        const ret = wasm.zouip_near_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * `kinds`: five numbers per kind (class, float, shadow width, alive, golden). `band`: 0 little, 1 middle, 2 big.
+     * `kinds`: seven numbers per kind (class, float, shadow width, alive, golden, turn, road). `band`: 0 little, 1 middle, 2 big.
      * @param {Float32Array} kinds
      * @param {number} seed
      * @param {number} band
@@ -230,6 +264,9 @@ function __wbg_get_imports() {
     };
 }
 
+const LodsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_lods_free(ptr, 1));
 const ZouipFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_zouip_free(ptr, 1));
@@ -237,6 +274,11 @@ const ZouipFinalization = (typeof FinalizationRegistry === 'undefined')
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
+function getArrayU32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
 }
 
 let cachedDataViewMemory0 = null;
@@ -257,6 +299,14 @@ function getFloat32ArrayMemory0() {
 
 function getStringFromWasm0(ptr, len) {
     return decodeText(ptr >>> 0, len);
+}
+
+let cachedUint32ArrayMemory0 = null;
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
 }
 
 let cachedUint8ArrayMemory0 = null;
@@ -297,6 +347,7 @@ function __wbg_finalize_init(instance, module) {
     wasmModule = module;
     cachedDataViewMemory0 = null;
     cachedFloat32ArrayMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     return wasm;
 }

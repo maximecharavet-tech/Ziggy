@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { appleTouch, deviceFacts, weakChip } from '@/lib/device-power';
 import { FrameClock } from '../kit/clock';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildZiggy, makeScarf, type ZiggyModel } from './model';
@@ -32,9 +33,11 @@ const FRAMES: Record<ZiggyFraming, { bottom: number; top: number; width: number 
 };
 
 function weakDevice() {
-  const cores = navigator.hardwareConcurrency ?? 4;
-  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-  return cores <= 2 || mem <= 2;
+  const f = deviceFacts();
+  if (!f) return true;
+  // Safari hides the real number of cores of an iPhone (2 at most for years).
+  if (appleTouch(f)) return weakChip(f);
+  return (f.cores ?? 4) <= 2 || (f.memory ?? 4) <= 2;
 }
 
 function softShadowTexture() {

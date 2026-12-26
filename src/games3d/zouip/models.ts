@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { glowMat } from '../kit/look';
-import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { Kit as BaseKit, makeProp, mergeModel } from '../kart/props';
 import type { PropId } from '../kart/logic';
-import type { Paint, WorldId, ZouipWorld } from './catalog';
+import { ROAD, type Paint, type WorldId, type ZouipWorld } from './catalog';
 import type { Pond } from './fx';
+import { cratersOf, pathOf } from './ground';
 
 /**
  * The things of the five worlds, low-poly and built in code (many come from
@@ -911,37 +911,47 @@ export function itemGeometry(model: string, golden = false): THREE.BufferGeometr
   return out;
 }
 
-/**
- * The same thing seen from far away: corners are snapped to a coarse grid and
- * the triangles that collapse are dropped (3 to 6 times fewer).
- */
-export function farGeometry(src: THREE.BufferGeometry, cells = 12): THREE.BufferGeometry {
-  const p = src.getAttribute('position');
-  const c = src.getAttribute('color');
-  const pos: number[] = [];
-  const col: number[] = [];
-  const l = src.getAttribute('aLit');
-  const lit: number[] = [];
-  const snap = (v: number) => Math.round(v * cells) / cells;
-  for (let i = 0; i < p.count; i += 3) {
-    const t = [0, 1, 2].map((k) => [snap(p.getX(i + k)), snap(p.getY(i + k)), snap(p.getZ(i + k))]);
-    const same = (a: number[], b: number[]) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
-    if (same(t[0], t[1]) || same(t[1], t[2]) || same(t[0], t[2])) continue;
-    for (let k = 0; k < 3; k++) {
-      pos.push(...t[k]);
-      col.push(c.getX(i + k), c.getY(i + k), c.getZ(i + k));
-      lit.push(l ? l.getX(i + k) : 0);
-    }
+/** Numbers per corner in `soupOf` and `levels`: position, normal, colour, lit. */
+const STRIDE = 10;
+
+/** A model as the engine wants it: triangles one after the other, `STRIDE` numbers per corner. */
+export function soupOf(g: THREE.BufferGeometry): Float32Array {
+  const [p, n, c, l] = ['position', 'normal', 'color', 'aLit'].map((k) => g.getAttribute(k).array as Float32Array);
+  const count = g.getAttribute('position').count;
+  const out = new Float32Array(count * STRIDE);
+  for (let i = 0, o = 0; i < count; i++, o += STRIDE) {
+    const k = i * 3;
+    out[o] = p[k];
+    out[o + 1] = p[k + 1];
+    out[o + 2] = p[k + 2];
+    out[o + 3] = n[k];
+    out[o + 4] = n[k + 1];
+    out[o + 5] = n[k + 2];
+    out[o + 6] = c[k];
+    out[o + 7] = c[k + 1];
+    out[o + 8] = c[k + 2];
+    out[o + 9] = l[i];
   }
+  return out;
+}
+
+/** What the engine's simplifier gives back (`Lods` in rust/zouip-core/src/wasm.rs). */
+export interface LevelsOfDetail {
+  verts(level: number): Float32Array;
+  index(level: number): Uint32Array;
+}
+
+/** One level, ready to draw: shared corners, five to six times less work for the graphics chip than a soup. */
+export function levelGeometry(l: LevelsOfDetail, level: number): THREE.BufferGeometry {
+  const v = new THREE.InterleavedBuffer(l.verts(level), STRIDE);
+  const index = l.index(level);
   const g = new THREE.BufferGeometry();
-  g.setAttribute('aLit', new THREE.Float32BufferAttribute(lit, 1));
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  // Shared corners: smooth, and lighter to draw.
-  const merged = mergeVertices(g, 1e-3);
-  g.dispose();
-  merged.computeVertexNormals();
-  return merged;
+  g.setAttribute('position', new THREE.InterleavedBufferAttribute(v, 3, 0));
+  g.setAttribute('normal', new THREE.InterleavedBufferAttribute(v, 3, 3));
+  g.setAttribute('color', new THREE.InterleavedBufferAttribute(v, 3, 6));
+  g.setAttribute('aLit', new THREE.InterleavedBufferAttribute(v, 1, 9));
+  g.setIndex(new THREE.BufferAttribute(v.count < 65535 ? new Uint16Array(index) : index, 1));
+  return g;
 }
 
 export interface SaucerModel {
@@ -1082,23 +1092,16 @@ export interface BareSpot {
   square?: boolean;
 }
 
-/** Flat colours on the ground (paths, ponds, streets…), one merged mesh. */
-export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => number): { group: THREE.Group; ponds: Pond[]; bare: BareSpot[]; lawns: BareSpot[] } {
+/** What lies flat on the ground, painted in order: roads, crossings, flower beds, towels. Paths, lawns and craters are in the ground itself (`ground.ts`). */
+export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => number): { group: THREE.Group; ponds: Pond[]; bare: BareSpot[]; lawns: BareSpot[]; craters: [number, number, number][] } {
   const k = new Kit();
   let y = 0.004;
   const ponds: Pond[] = [];
-  const bare: BareSpot[] = [];
+  const bare: BareSpot[] = pathOf(world.id).map(([x, z, w]) => ({ x, z, rx: w * 1.05, rz: w * 1.05 }));
   const lawns: BareSpot[] = [];
-  /** Water with its bank; the water itself is a living material (`makeWater`). */
-  const pond = (x: number, z: number, rad: number, bank: string) => {
-    y += 0.0007;
-    k.add(new THREE.CircleGeometry(rad * 1.16, 40).rotateX(-Math.PI / 2), bank, [x, y, z], [1, 1, 0.78]);
+  const pond = (x: number, z: number, rad: number) => {
     ponds.push({ x, z, rx: rad, rz: rad * 0.78 });
-    bare.push({ x, z, rx: rad * 1.14, rz: rad * 0.9 });
-  };
-  const patch = (x: number, z: number, rad: number, color: string, sz = 0.6 + r() * 0.4) => {
-    y += 0.0007;
-    k.add(new THREE.CircleGeometry(rad, 30).rotateX(-Math.PI / 2), color, [x, y, z], [1, 1, sz], [0, r() * 3, 0]);
+    bare.push({ x, z, rx: rad * 1.18, rz: rad * 0.94 });
   };
   const strip = (x: number, z: number, w: number, d: number, color: string, rot = 0) => {
     y += 0.0007;
@@ -1109,99 +1112,97 @@ export function makeGroundDecor(world: ZouipWorld, radius: number, r: () => numb
     const d = min + Math.sqrt(r()) * (max - min);
     return [Math.cos(a) * d, Math.sin(a) * d];
   };
-  const tint: Record<WorldId, string[]> = {
-    jardin: ['#8fe36b', '#6fcd4f', '#a5ec82', '#79d458'],
-    ville: ['#f3e6d2', '#e0ceb4', '#eddcc3'],
-    plage: ['#fff0c4', '#f7d391', '#ffe9b0'],
-    neige: ['#ffffff', '#d8e6fa', '#e8f1ff'],
-    espace: ['#4a3792', '#35266c', '#5a45ad'],
+  /** Far enough from the path and from the other places. */
+  const free = (min: number, max: number, rad: number): [number, number] => {
+    let best: [number, number] = [0, 0];
+    for (let n = 0, room = -1; n < 30 && room < 0; n++) {
+      const at = spot(min, max);
+      const d = bare.reduce((m, b) => Math.min(m, Math.hypot(at[0] - b.x, at[1] - b.z) - Math.max(b.rx, b.rz) - rad), 99);
+      if (n && d <= room) continue;
+      [best, room] = [at, d];
+    }
+    return best;
   };
-  const c = tint[world.id];
-  for (let i = 0; i < 130; i++) patch(...spot(0, radius - 5), 0.8 + r() * r() * 9, c[i % c.length]);
 
   if (world.id === 'jardin') {
-    // A winding path, ponds, and ploughed beds.
-    for (let i = 0; i < 90; i++) {
-      const t = i / 90;
-      const [x, z, w] = [-70 + t * 140, Math.sin(t * 9) * 13 + 5, 2.3 + r() * 0.5];
-      patch(x, z, w, i % 2 ? '#f0d9a0' : '#ead091', 0.9);
-      bare.push({ x, z, rx: w * 0.9, rz: w * 0.85 });
-    }
-    for (let i = 0; i < 4; i++) {
-      const [x, z] = spot(18, 58);
-      pond(x, z, 6, '#d9f3a8');
-    }
+    for (let i = 0; i < 4; i++) pond(...free(18, 58, 7.5), 6);
     for (let i = 0; i < 6; i++) {
-      const [x, z] = spot(12, 60);
+      const [x, z] = free(12, 60, 5);
       const rot = r() * 3;
       bare.push({ x, z, rx: 3.6, rz: 4.6, rot, square: true });
-      for (let j = -2; j <= 2; j++) strip(x + Math.cos(rot) * j * 1.5, z - Math.sin(rot) * j * 1.5, 0.9, 9, j % 2 ? '#a9764a' : '#96653c', rot);
+      strip(x, z, 8, 9.6, '#8a5c38', rot);
+      for (let j = -2; j <= 2; j++) strip(x + Math.cos(rot) * j * 1.5, z - Math.sin(rot) * j * 1.5, 0.9, 9, j % 2 ? '#b07f52' : '#a37146', rot);
     }
   } else if (world.id === 'ville') {
-    for (let i = 0; i < 7; i++) {
-      const [x, z] = spot(20, 60);
-      patch(x, z, 9, '#8edb74', 0.95);
-      lawns.push({ x, z, rx: 8.6, rz: 8.2 });
+    // Lawns in the four quarters, between the avenues and the round road.
+    for (let i = 0; i < 8; i++) {
+      const a = (Math.floor(i / 2) + 0.5) * (TAU / 4) + (i % 2 ? 0.33 : -0.33);
+      const d = i % 2 ? 24 + r() * 2 : 58 + r() * 3;
+      lawns.push({ x: Math.cos(a) * d, z: Math.sin(a) * d, rx: 8.6, rz: 8.2 });
     }
-    // Two avenues, a ring road, dashes and crossings.
-    k.add(new THREE.RingGeometry(38, 45, 72).rotateX(-Math.PI / 2), '#7d8a99', [0, 0.115, 0]);
+    const [road, curb] = ['#79869a', '#f8f3ea'];
+    k.add(new THREE.RingGeometry(ROAD - 4.05, ROAD + 4.05, 96).rotateX(-Math.PI / 2), curb, [0, 0.1, 0]);
+    y = 0.102;
+    for (const rot of [0, Math.PI / 2]) strip(0, 0, radius * 2, 8.1, curb, rot);
+    k.add(new THREE.RingGeometry(ROAD - 3.5, ROAD + 3.5, 96).rotateX(-Math.PI / 2), road, [0, 0.115, 0]);
     y = 0.12;
     for (const rot of [0, Math.PI / 2]) {
-      strip(0, 0, radius * 2, 7, '#7d8a99', rot);
-      for (let i = -9; i <= 9; i++) if (i) strip(rot ? 0 : i * 8, rot ? i * 8 : 0, 3, 0.4, '#ffffff', rot);
+      strip(0, 0, radius * 2, 7, road, rot);
+      for (let i = -9; i <= 9; i++) if (i && Math.abs(Math.abs(i * 8) - ROAD) > 4) strip(rot ? 0 : i * 8, rot ? i * 8 : 0, 3, 0.36, '#ffffff', rot);
     }
-    for (let i = 0; i < 48; i++) strip(Math.cos((i / 48) * TAU) * 41.5, Math.sin((i / 48) * TAU) * 41.5, 0.35, 2.4, '#ffffff', -(i / 48) * TAU);
-    for (const s of [-1, 1]) for (let j = -3; j <= 3; j++) {
-      strip(s * 6, j * 0.95, 2.2, 0.5, '#ffffff');
-      strip(j * 0.95, s * 6, 0.5, 2.2, '#ffffff');
+    for (let i = 0; i < 64; i++) {
+      const a = ((i + 0.5) / 64) * TAU;
+      if (Math.abs(Math.sin(2 * a)) > 0.2) strip(Math.cos(a) * ROAD, Math.sin(a) * ROAD, 0.32, 2.2, '#ffffff', -a);
     }
+    for (const s of [-1, 1])
+      for (let j = -3; j <= 3; j++) {
+        strip(s * 6, j * 0.95, 2.2, 0.5, '#ffffff');
+        strip(j * 0.95, s * 6, 0.5, 2.2, '#ffffff');
+      }
   } else if (world.id === 'plage') {
-    // A lagoon, wet sand and towels.
-    for (let i = 0; i < 3; i++) {
-      const [x, z] = spot(26, 52);
-      pond(x, z, 10, '#e6c07a');
-    }
+    for (let i = 0; i < 3; i++) pond(...free(26, 52, 12), 10);
     for (let i = 0; i < 26; i++) {
-      const [x, z] = spot(6, 66);
+      const [x, z] = free(6, 66, 2);
       const rot = r() * 3;
-      const col = ['#ff8fb8', '#7cc4ff', '#ffe066', '#8ce99a'][i % 4];
+      const [col, line] = [['#ff8fb8', '#ffd3e4'], ['#7cc4ff', '#d6ecff'], ['#ffd54a', '#fff3c0'], ['#7ddc8e', '#d9f7de']][i % 4];
       strip(x, z, 1.5, 2.8, col, rot);
-      strip(x, z, 1.5, 0.35, '#ffffff', rot);
+      for (const q of [-0.95, 0, 0.95]) strip(x + Math.sin(rot) * q, z + Math.cos(rot) * q, 1.5, 0.28, line, rot);
     }
-  } else if (world.id === 'neige') {
-    for (let i = 0; i < 4; i++) {
-      const [x, z] = spot(20, 55);
-      pond(x, z, 7.4, '#ffffff');
-    }
-    for (let i = 0; i < 70; i++) {
-      const t = i / 70;
-      patch(Math.sin(t * 8) * 16, -68 + t * 136, 2.2, '#dbe5f6', 0.9);
-    }
-  } else {
-    // Craters and glowing cracks.
-    for (let i = 0; i < 34; i++) {
-      const [x, z] = spot(5, 68);
-      const q = 1.2 + r() * r() * 5;
-      patch(x, z, q * 1.22, '#6a55c4', 0.9);
-      patch(x, z, q, '#241a52', 0.9);
-      patch(x, z + q * 0.12, q * 0.72, '#2f2368', 0.9);
-    }
-  }
-  return { group: mergeModel(k.g), ponds, bare, lawns };
+  } else if (world.id === 'neige') for (let i = 0; i < 4; i++) pond(...free(20, 55, 9), 7.4);
+  return { group: k.g.children.length ? mergeModel(k.g) : k.g, ponds, bare, lawns, craters: world.id === 'espace' ? cratersOf(r) : [] };
+}
+
+/** A tuft of grass: blades cut in paper, dark at the foot, light at the tip, each seen from both sides. */
+function grass(): THREE.BufferGeometry {
+  const at: number[] = [];
+  const nor: number[] = [];
+  const col: number[] = [];
+  const [foot, tip] = [new THREE.Color('#46ab35'), new THREE.Color('#a3ea72')];
+  ring(8, (a, i) => {
+    const [out, h, w] = [0.05 + (i % 3) * 0.045, 0.28 + ((i * 5) % 4) * 0.075, 0.036];
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    // Two corners on the ground, the tip leaning outwards.
+    const p = [[c * out - s * w, 0, s * out + c * w], [c * out + s * w, 0, s * out - c * w], [c * (out + h * 0.38), h, s * (out + h * 0.38)]];
+    for (const side of [[0, 1, 2], [1, 0, 2]])
+      for (const v of side) {
+        at.push(...p[v]);
+        nor.push(c * 0.35, 0.94, s * 0.35);
+        const q = v === 2 ? tip : foot;
+        col.push(q.r, q.g, q.b);
+      }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
 }
 
 /** Tiny untouchable things that make the ground feel alive: grass, pebbles, ripples… One geometry, drawn many times. */
 export function makeTuft(world: WorldId): THREE.BufferGeometry {
+  if (world === 'jardin' || world === 'ville') return grass();
   const k = new Kit();
   switch (world) {
-    case 'jardin':
-      for (const [x, z, h, rz, c] of [[0, 0, 0.5, 0, '#5cc542'], [0.12, 0.05, 0.38, -0.35, '#4fb63a'], [-0.12, 0.03, 0.4, 0.35, '#6fd552'], [0.03, -0.1, 0.34, 0.1, '#4fb63a'], [-0.05, 0.1, 0.3, -0.15, '#6fd552']] as const) k.cone(0.05, h, c, [x, h / 2, z], [0, 0, rz], 4);
-      break;
-    case 'ville':
-      // Flat little paving stones: nothing that looks like it could be lifted.
-      k.box(0.42, 0.012, 0.26, '#dccbad', [0, 0.012, 0]);
-      k.box(0.2, 0.012, 0.26, '#f2e6d1', [0.34, 0.012, 0]);
-      break;
     case 'plage':
       k.ball(0.12, '#ffffff', [0, 0.04, 0], [1.3, 0.5, 1], [0, 0, 0], 6);
       k.ball(0.08, '#ffc9b0', [0.18, 0.03, 0.1], [1.2, 0.5, 1], [0, 0, 0], 5);

@@ -1,6 +1,21 @@
 /* tslint:disable */
 /* eslint-disable */
 
+/**
+ * Lighter versions of a model, one per allowed error (see `mesh`). `soup`: triangles without shared corners,
+ * ten numbers per corner (position, normal, colour, lit).
+ */
+export class Lods {
+    free(): void;
+    [Symbol.dispose](): void;
+    index(level: number): Uint32Array;
+    constructor(soup: Float32Array, errors: Float32Array);
+    /**
+     * Ten numbers per corner.
+     */
+    verts(level: number): Float32Array;
+}
+
 export class Zouip {
     free(): void;
     [Symbol.dispose](): void;
@@ -9,14 +24,15 @@ export class Zouip {
      */
     auto(n: number): void;
     blob_n(): number;
-    blobs_ptr(): number;
     /**
-     * Writes the matrices of what is visible, from the view in `io`: t, motion, tiny, near, margin, two ships (x, z, hatch), six planes from 16.
+     * `levels × kinds` numbers of matrices used.
+     */
+    counts_ptr(): number;
+    /**
+     * Writes the matrices of what is visible, from the view in `io`: t, motion, tiny, –, margin, two ships (x, z, hatch), floor, –, camera (x, y, z), six planes from 16, steps from 40.
      */
     draw(): void;
     events_ptr(): number;
-    far_n_ptr(): number;
-    far_ptr(): number;
     /**
      * First matrix of a kind (and `first(kinds)` = the total).
      */
@@ -33,12 +49,12 @@ export class Zouip {
     jump(level: number): void;
     landing_n(): number;
     landings_ptr(): number;
-    mini_n_ptr(): number;
-    mini_ptr(): number;
-    near_n_ptr(): number;
-    near_ptr(): number;
     /**
-     * `kinds`: five numbers per kind (class, float, shadow width, alive, golden). `band`: 0 little, 1 middle, 2 big.
+     * `(levels + 1) × item_count` matrices: the levels of detail, then the shadows.
+     */
+    matrices_ptr(): number;
+    /**
+     * `kinds`: seven numbers per kind (class, float, shadow width, alive, golden, turn, road). `band`: 0 little, 1 middle, 2 big.
      */
     constructor(kinds: Float32Array, seed: number, band: number, skill: number, players: number);
     robot(skill: number, clumsy: boolean, mega: boolean): void;
@@ -59,14 +75,16 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_lods_free: (a: number, b: number) => void;
     readonly __wbg_zouip_free: (a: number, b: number) => void;
+    readonly lods_index: (a: number, b: number, c: number) => void;
+    readonly lods_new: (a: number, b: number, c: number, d: number) => number;
+    readonly lods_verts: (a: number, b: number, c: number) => void;
     readonly zouip_auto: (a: number, b: number) => void;
     readonly zouip_blob_n: (a: number) => number;
-    readonly zouip_blobs_ptr: (a: number) => number;
+    readonly zouip_counts_ptr: (a: number) => number;
     readonly zouip_draw: (a: number) => void;
     readonly zouip_events_ptr: (a: number) => number;
-    readonly zouip_far_n_ptr: (a: number) => number;
-    readonly zouip_far_ptr: (a: number) => number;
     readonly zouip_first: (a: number, b: number) => number;
     readonly zouip_io_ptr: (a: number) => number;
     readonly zouip_item: (a: number, b: number, c: number) => void;
@@ -74,10 +92,7 @@ export interface InitOutput {
     readonly zouip_jump: (a: number, b: number) => void;
     readonly zouip_landing_n: (a: number) => number;
     readonly zouip_landings_ptr: (a: number) => number;
-    readonly zouip_mini_n_ptr: (a: number) => number;
-    readonly zouip_mini_ptr: (a: number) => number;
-    readonly zouip_near_n_ptr: (a: number) => number;
-    readonly zouip_near_ptr: (a: number) => number;
+    readonly zouip_matrices_ptr: (a: number) => number;
     readonly zouip_new: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly zouip_robot: (a: number, b: number, c: number, d: number) => void;
     readonly zouip_set_question: (a: number, b: number, c: number, d: number, e: number) => void;

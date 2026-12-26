@@ -2,6 +2,7 @@
 //! read straight from the wasm memory (pointer + length), never copied.
 
 use crate::draw::{Drawing, View};
+use crate::mesh::{lods, Lod};
 use crate::robot::Robot;
 use crate::sim::{Band, Event, Phase, Sim};
 use crate::world::{Kind, State, BEAM};
@@ -10,6 +11,10 @@ use wasm_bindgen::prelude::*;
 /// Numbers per event: code, then up to four values.
 const EVENT: usize = 5;
 const EVENTS: usize = 512;
+/// Numbers per kind.
+const KIND: usize = 7;
+/// Bytes kept free for the small needs of a flight.
+const RESERVE: usize = 2 << 20;
 
 #[wasm_bindgen]
 pub struct Zouip {
@@ -26,11 +31,11 @@ pub struct Zouip {
 
 #[wasm_bindgen]
 impl Zouip {
-    /// `kinds`: five numbers per kind (class, float, shadow width, alive, golden). `band`: 0 little, 1 middle, 2 big.
+    /// `kinds`: seven numbers per kind (class, float, shadow width, alive, golden, turn, road). `band`: 0 little, 1 middle, 2 big.
     #[wasm_bindgen(constructor)]
     pub fn new(kinds: &[f32], seed: u32, band: u32, skill: u32, players: u32) -> Zouip {
         let kinds: Vec<Kind> = kinds
-            .chunks_exact(5)
+            .chunks_exact(KIND)
             .take(64)
             .map(|k| Kind {
                 cls: (k[0] as u8).clamp(1, 10),
@@ -38,9 +43,14 @@ impl Zouip {
                 foot: k[2],
                 alive: k[3] > 0.0,
                 golden: k[4] > 0.0,
+                turn: k[5],
+                road: k[6],
             })
             .collect();
         let band = [Band::Little, Band::Middle, Band::Big][(band as usize).min(2)];
+        // The memory grows now, while the world opens, and never again during the flight: the page and the graphics
+        // chip keep reading the same place.
+        drop(std::hint::black_box(Vec::<u8>::with_capacity(RESERVE)));
         let sim = Sim::new(kinds, seed, band, skill, players as usize);
         let drawing = Drawing::new(&sim);
         let mut z = Zouip {
@@ -131,7 +141,7 @@ impl Zouip {
         self.event_n
     }
 
-    /// Writes the matrices of what is visible, from the view in `io`: t, motion, tiny, near, margin, two ships (x, z, hatch), six planes from 16.
+    /// Writes the matrices of what is visible, from the view in `io`: t, motion, tiny, –, margin, two ships (x, z, hatch), floor, –, camera (x, y, z), six planes from 16, steps from 40.
     pub fn draw(&mut self) {
         let v = &self.io;
         let mut planes = [[0.0; 4]; 6];
@@ -142,10 +152,9 @@ impl Zouip {
             t: v[0],
             motion: v[1],
             tiny: v[2],
-            near: v[3],
             margin: v[4],
             floor: v[11] > 0.0,
-            mini: v[12],
+            steps: [v[40], v[41], v[42]],
             cam: [v[13], v[14], v[15]],
             ships: [[v[5], v[6], v[7]], [v[8], v[9], v[10]]],
             planes,
@@ -204,6 +213,7 @@ impl Zouip {
             o[97 + i * 4..101 + i * 4].copy_from_slice(&[q.x, q.z, q.y, seen]);
         }
         o[90] = s.races_won as f32;
+        o[91] = s.star_count as f32;
         for (i, b) in s.bubbles.iter().enumerate() {
             o[40 + i * 5..45 + i * 5].copy_from_slice(&[b.x, b.z, b.r, b.value as f32, f32::from(u8::from(b.gone))]);
         }
@@ -219,26 +229,13 @@ impl Zouip {
     pub fn events_ptr(&self) -> *const f32 {
         self.events.as_ptr()
     }
-    pub fn near_ptr(&self) -> *const f32 {
-        self.drawing.near.as_ptr()
+    /// `(levels + 1) × item_count` matrices: the levels of detail, then the shadows.
+    pub fn matrices_ptr(&self) -> *const f32 {
+        self.drawing.matrices.as_ptr()
     }
-    pub fn far_ptr(&self) -> *const f32 {
-        self.drawing.far.as_ptr()
-    }
-    pub fn mini_ptr(&self) -> *const f32 {
-        self.drawing.mini.as_ptr()
-    }
-    pub fn mini_n_ptr(&self) -> *const u32 {
-        self.drawing.mini_n.as_ptr()
-    }
-    pub fn blobs_ptr(&self) -> *const f32 {
-        self.drawing.blobs.as_ptr()
-    }
-    pub fn near_n_ptr(&self) -> *const u32 {
-        self.drawing.near_n.as_ptr()
-    }
-    pub fn far_n_ptr(&self) -> *const u32 {
-        self.drawing.far_n.as_ptr()
+    /// `levels × kinds` numbers of matrices used.
+    pub fn counts_ptr(&self) -> *const u32 {
+        self.drawing.counts.as_ptr()
     }
     pub fn landings_ptr(&self) -> *const f32 {
         self.landings.as_ptr()
@@ -271,5 +268,25 @@ impl Zouip {
         self.sim.level = (level as usize).clamp(1, 10);
         self.sim.fill = 0.0;
         self.publish();
+    }
+}
+
+/// Lighter versions of a model, one per allowed error (see `mesh`). `soup`: triangles without shared corners,
+/// ten numbers per corner (position, normal, colour, lit).
+#[wasm_bindgen]
+pub struct Lods(Vec<Lod>);
+
+#[wasm_bindgen]
+impl Lods {
+    #[wasm_bindgen(constructor)]
+    pub fn new(soup: &[f32], errors: &[f32]) -> Lods {
+        Lods(lods(soup, errors))
+    }
+    /// Ten numbers per corner.
+    pub fn verts(&self, level: usize) -> Vec<f32> {
+        self.0.get(level).map(|l| l.verts.clone()).unwrap_or_default()
+    }
+    pub fn index(&self, level: usize) -> Vec<u32> {
+        self.0.get(level).map(|l| l.index.clone()).unwrap_or_default()
     }
 }

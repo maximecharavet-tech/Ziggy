@@ -89,6 +89,9 @@ export interface BuildOptions {
 
 // ---------------------------------------------------------------------------
 
+/** Shapes of an eyelid between closed and open; each is cut once, the first time it is needed. */
+export const LID_STEPS = 10;
+
 /** Mirror a geometry left/right without turning it inside out. */
 function mirrorX(g: THREE.BufferGeometry) {
   g.scale(-1, 1, 1);
@@ -180,7 +183,7 @@ export class Eye {
 
   /** 1 = wide open, 0 = closed (sleeping), `happy` = closed in a smiling arch. */
   setOpen(open: number, happy: boolean) {
-    const q = happy ? 'h' : (Math.round(Math.max(0, Math.min(1, open)) * 20) / 20).toFixed(2);
+    const q = happy ? 'h' : (Math.round(Math.max(0, Math.min(1, open)) * LID_STEPS) / LID_STEPS).toFixed(2);
     if (q === this.key) return;
     this.key = q;
     let entry = this.cache.get(q);
@@ -188,7 +191,8 @@ export class Eye {
       entry = happy ? this.buildHappy() : this.build(Number(q));
       this.cache.set(q, entry);
     }
-    this.lid.geometry = entry.lid ?? new THREE.BufferGeometry();
+    // Wide open: the lid is only hidden (its last shape stays, nothing is made again at the next blink).
+    if (entry.lid) this.lid.geometry = entry.lid;
     this.lid.visible = Boolean(entry.lid);
     this.lash.geometry = entry.lash;
   }

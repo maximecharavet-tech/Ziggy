@@ -1,11 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useLocale } from 'next-intl';
 import { AnimatePresence, motion } from 'motion/react';
 import { Link } from '@/i18n/navigation';
 import { useReducedMotion } from '@/lib/use-reduced-motion';
-import type { ZouipGame, ZouipState } from '@/games3d/zouip/ZouipGame';
+import { useBackLayer } from '@/lib/back-layer';
+import type { Flight, ZouipGame, ZouipState } from '@/games3d/zouip/ZouipGame';
+import { SoundGate } from '@/games3d/kit/sound-gate';
 import type { ZouipEvent } from '@/games3d/zouip/engine';
 import { ALBUM_TOTAL, PAINTS, WORLDS, paintsFor, type ZouipWorld } from '@/games3d/zouip/catalog';
 import { SKILL_BY_BAND, wishLine, type Band, type Question } from '@/games3d/zouip/questions';
@@ -20,7 +23,9 @@ import { SayButton } from '@/components/arcade/read-aloud';
 import { MagicMoments, MomentChips } from '@/components/world/MagicMoments';
 import { MascotCutout } from '@/components/ziggy/Mascot';
 import { Ziggy3D } from '@/components/ziggy3d/Ziggy3D';
-import { useTvStepFocus } from './tv-step-focus';
+import { isTv, useTvStepFocus } from './tv-step-focus';
+import { ZouipLoading } from './ZouipLoading';
+import { ZouipGesture, type Pointer } from './ZouipGesture';
 
 const T = {
   title: { fr: 'Ziggy Zouip !', en: 'Ziggy Zouip!' },
@@ -29,6 +34,9 @@ const T = {
     en: 'Fly Ziggy’s saucer and lift everything! The more you catch, the bigger it grows: first strawberries, then cows, then houses…',
   },
   how: { fr: 'Glisse ton doigt : la soucoupe le suit. À la fin, tout le monde rentre à la maison.', en: 'Slide your finger: the saucer follows it. At the end, everyone goes back home.' },
+  howFinger: { fr: 'Glisse ton doigt : la soucoupe le suit.', en: 'Slide your finger: the saucer follows it.' },
+  howMouse: { fr: 'Bouge la souris : la soucoupe la suit.', en: 'Move the mouse: the saucer follows it.' },
+  howRemote: { fr: 'Pilote la soucoupe avec les flèches !', en: 'Fly the saucer with the arrows!' },
   pick: { fr: 'Choisis un monde', en: 'Pick a world' },
   one: { fr: 'Je joue tout seul', en: 'One pilot' },
   two: { fr: 'On joue à deux', en: 'Two pilots' },
@@ -51,6 +59,8 @@ const T = {
   paint: { fr: 'Ma soucoupe', en: 'My saucer' },
   unknown: { fr: 'À découvrir', en: 'To discover' },
   noWebgl: { fr: 'Ce jeu en 3D a besoin de WebGL, qui n’est pas disponible sur cet appareil.', en: 'This 3D game needs WebGL, which this device does not support.' },
+  trouble: { fr: 'Oups, la soucoupe a calé ! On réessaie ?', en: 'Oops, the saucer stalled! Shall we try again?' },
+  retry: { fr: 'On réessaie !', en: 'Try again!' },
   bubble: { fr: 'Vole vers la bonne bulle !', en: 'Fly to the right bubble!' },
   tooBig: { fr: 'Trop gros pour l’instant ! Attrape d’abord des choses plus petites.', en: 'Too big for now! Catch smaller things first.' },
   ready: { fr: 'Le Méga-Zouip est prêt ! Appuie sur l’éclair !', en: 'The Mega Zouip is ready! Press the lightning!' },
@@ -98,6 +108,13 @@ async function canvasFont(): Promise<string> {
   return font;
 }
 
+/** How this child steers: it decides what is shown and said at the start. */
+function pointerNow(): Pointer {
+  if (isTv()) return 'remote';
+  return window.matchMedia?.('(pointer: coarse)').matches ? 'finger' : 'mouse';
+}
+const HOW: Record<Pointer, L> = { finger: T.howFinger, mouse: T.howMouse, remote: T.howRemote };
+
 const itemOf = (id: string) => WORLDS.flatMap((w) => w.items).find((i) => i.id === id);
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const questionLines = (q: Question, locale: string) => [tr(q.say, locale), tr(T.bubble, locale)];
@@ -112,7 +129,7 @@ export function ZouipPlayer() {
   const store = useRef<ReturnType<typeof makeZouipStore> | null>(null);
   const [save, setSave] = useState<ZouipSave>({ album: [], paint: PAINTS[0].id, flown: [] });
   const saveRef = useRef(save);
-  const [phase, setPhase] = useState<'intro' | 'loading' | 'play' | 'result'>('intro');
+  const [phase, setPhase] = useState<'intro' | 'loading' | 'play' | 'result' | 'trouble'>('intro');
   const [world, setWorld] = useState<ZouipWorld>(WORLDS[0]);
   const [players, setPlayers] = useState<1 | 2>(1);
   const [state, setState] = useState<ZouipState | null>(null);
@@ -125,9 +142,17 @@ export function ZouipPlayer() {
   const [supported, setSupported] = useState(true);
   const [flights, setFlights] = useState(0);
   const talk = useRef({ busy: 0, n: 0 });
-  const starting = useRef(false);
   const gone = useRef(false);
-  const [plain, setPlain] = useState(false);
+  /** Each flight has its own canvas: a graphics chip that gave up never spoils the next one. */
+  const [stage, setStage] = useState(0);
+  const [done, setDone] = useState(0);
+  const [pointer, setPointer] = useState<Pointer>('finger');
+  const sound = useRef<SoundGate | null>(null);
+  /** The flight being prepared: a newer one, or leaving, cancels it. */
+  const ticket = useRef(0);
+  /** WebGPU disappointed on this device: WebGL for the rest of the visit. */
+  const plain = useRef(false);
+  const musicRef = useRef(true);
 
   useEffect(() => {
     setSupported(webglOk());
@@ -236,49 +261,57 @@ export function ZouipPlayer() {
     [keep, locale, pop, say]
   );
 
-  const start = async (w: ZouipWorld) => {
-    if (starting.current) return;
-    starting.current = true;
-    unlockAudio();
-    stopSpeaking();
-    setWorld(w);
-    setAlbum(false);
-    setPhase('loading');
-    setOutcome(null);
-    setState(null);
-    setToast(null);
-    setCombo(null);
+  /**
+   * Builds the world on a new canvas and flies. `flight`: goes on with it (the graphics chip gave up).
+   * Nothing here asks the child to understand a computer: WebGPU, then WebGL, then a friendly "shall we try again?".
+   */
+  const launch = async (w: ZouipWorld, flight: Flight | null = null, tries = 0): Promise<void> => {
+    const mine = ++ticket.current;
+    const late = () => gone.current || ticket.current !== mine;
+    game.current?.dispose();
+    game.current = null;
+    flushSync(() => {
+      setStage((n) => n + 1);
+      setDone(0);
+      setPhase('loading');
+    });
     const m = getMemory();
     const band = (BANDS.includes(m.age as Band) ? m.age : 'middle') as Band;
     const skill = SKILL_BY_BAND[band];
-    const level = Math.min(m.skills[skill]?.difficulty ?? 1, maxDifficulty(m));
-    game.current?.dispose();
-    game.current = null;
+    const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const query = new URLSearchParams(window.location.search).get('gpu');
     try {
       const [{ ZouipGame }, font] = await Promise.all([import('@/games3d/zouip/ZouipGame'), canvasFont()]);
-      if (!canvas.current) return;
-      const reduceMotion = Boolean(reduce) || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-      const query = new URLSearchParams(window.location.search).get('gpu');
+      const el = canvas.current;
+      if (late() || !el) return flight?.sim.dispose();
       const made = await ZouipGame.create(
-        canvas.current,
+        el,
         {
           world: w,
           band,
-          level,
+          level: Math.min(m.skills[skill]?.difficulty ?? 1, maxDifficulty(m)),
           players,
           album: new Set(saveRef.current.album),
           paint: PAINTS.find((p) => p.id === saveRef.current.paint) ?? PAINTS[0],
           font,
           reduceMotion,
           seed: Math.floor(Math.random() * 1e6),
+          sound: (sound.current ??= new SoundGate()),
+          onProgress: (d) => !late() && setDone(d),
+          flight: flight ?? undefined,
           // `?gpu=1` / `?gpu=0`: to compare both graphics on a device.
-          graphics: plain || query === '0' ? 'webgl' : query === '1' ? 'webgpu' : 'auto',
-          onGraphicsLost: () => {
-            // A new canvas, the simple graphics, and the child picks a world again: the album is safe.
-            game.current?.dispose();
+          graphics: plain.current || query === '0' ? 'webgl' : query === '1' ? 'webgpu' : 'auto',
+          onGraphicsLost: (f) => {
+            if (gone.current) return f.sim.dispose();
+            // Same flight, new canvas, simpler graphics. When the page is hidden, wait for the child to come back.
+            plain.current = true;
             game.current = null;
-            setPlain(true);
-            setPhase('intro');
+            const again = () => {
+              if (document.hidden) return document.addEventListener('visibilitychange', again, { once: true });
+              if (gone.current) f.sim.dispose();
+              else void launch(w, f, 1);
+            };
+            setTimeout(again, 250);
           },
         },
         {
@@ -293,28 +326,60 @@ export function ZouipPlayer() {
           },
         }
       );
-      if (gone.current) return made.dispose();
+      if (late()) return made.dispose();
       game.current = made;
-    } catch {
-      setSupported(false);
-      setPhase('intro');
-      return;
-    } finally {
-      starting.current = false;
+      made.setMusic(musicRef.current);
+      if (flight?.paused) made.setPaused(true);
+      // Lets the end-to-end test drive the saucer; never in production.
+      if (process.env.NODE_ENV !== 'production') (window as unknown as { __zouip?: ZouipGame }).__zouip = made;
+      setPhase(made.sim.phase === 'end' ? 'result' : 'play');
+      if (!flight) say([tr(w.hello, locale), tr(HOW[pointerNow()], locale)]);
+    } catch (e) {
+      if (late()) return flight?.sim.dispose();
+      const graphics = e instanceof Error && e.name === 'GraphicsTrouble';
+      if (graphics && tries < 2) {
+        plain.current = true;
+        await new Promise((r) => setTimeout(r, 300 + tries * 900));
+        if (late()) return flight?.sim.dispose();
+        return launch(w, flight, tries + 1);
+      }
+      flight?.sim.dispose();
+      setPhase('trouble');
+      say([tr(T.trouble, locale)], true, true);
     }
-    game.current.setMusic(music);
-    // Lets the end-to-end test drive the saucer; never in production.
-    if (process.env.NODE_ENV !== 'production') (window as unknown as { __zouip?: ZouipGame }).__zouip = game.current;
-    setPhase('play');
-    say([tr(w.hello, locale), tr(T.how, locale).split('.')[0] + '.']);
+  };
+
+  /** A tap on a world. The sound is opened inside the tap: an iPhone allows it nowhere else. */
+  const start = (w: ZouipWorld) => {
+    if (phase === 'loading') return;
+    sound.current ??= new SoundGate();
+    sound.current.open();
+    unlockAudio();
+    stopSpeaking();
+    setPointer(pointerNow());
+    setWorld(w);
+    setAlbum(false);
+    setOutcome(null);
+    setState(null);
+    setToast(null);
+    setCombo(null);
+    void launch(w);
   };
 
   useEffect(() => {
     gone.current = false;
+    // The game is fetched while the child looks at the worlds: the saucer takes off sooner.
+    const saver = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+    const early = window.setTimeout(() => {
+      if (!saver) void Promise.all([import('@/games3d/zouip/ZouipGame'), import('@/games3d/zouip/engine').then((e) => e.loadZouipEngine())]).catch(() => {});
+    }, 1200);
     return () => {
+      window.clearTimeout(early);
       gone.current = true;
       game.current?.dispose();
       game.current = null;
+      sound.current?.close();
+      sound.current = null;
       stopSpeaking();
     };
   }, []);
@@ -334,17 +399,19 @@ export function ZouipPlayer() {
     return () => clearTimeout(t);
   }, [combo]);
 
-  const togglePause = () => {
-    const p = !state?.paused;
+  const setPaused = (p: boolean) => {
     game.current?.setPaused(p);
     if (p) stopSpeaking();
   };
   const toWorlds = () => {
+    ticket.current++;
     stopSpeaking();
     game.current?.dispose();
     game.current = null;
     setPhase('intro');
   };
+  // The phone's Back button never throws a flight away: it pauses, then goes on.
+  useBackLayer(phase === 'play' && state?.phase === 'fly' && !state.paused, () => setPaused(true));
 
   const flying = phase === 'play' && state?.phase === 'fly';
   const wish = state?.wish ?? null;
@@ -355,13 +422,14 @@ export function ZouipPlayer() {
 
   return (
     <div ref={root} className="fixed inset-0 z-[60] overflow-hidden bg-[#8fd3ff] text-[#2b2150]">
-      <canvas key={plain ? 'gl' : 'auto'} ref={canvas} className="absolute inset-0 h-full w-full touch-none select-none" aria-label={tr(T.title, locale)} />
+      <canvas key={stage} ref={canvas} className="absolute inset-0 h-full w-full touch-none select-none" aria-label={tr(T.title, locale)} />
 
       {phase === 'play' && state ? (
         <>
           <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center gap-2 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:p-4">
             <div className="pointer-events-auto flex w-full max-w-2xl items-center gap-2 rounded-[1.6rem] bg-white/85 p-1.5 shadow-[0_8px_30px_rgba(40,40,120,.2)] ring-1 ring-white">
-              <button type="button" onClick={toWorlds} aria-label={tr(T.back, locale)} className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[#eaf4ff] text-lg font-bold text-[#355a9c]">
+              {/* A small finger lands here by mistake: it only pauses, and leaving is a second, big button. */}
+              <button type="button" onClick={() => (flying ? setPaused(true) : toWorlds())} aria-label={tr(T.back, locale)} className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[#eaf4ff] text-lg font-bold text-[#355a9c]">
                 ✕
               </button>
               {/* The saucer's growth: what it can lift now, then the next size. */}
@@ -381,12 +449,13 @@ export function ZouipPlayer() {
                   </motion.span>
                 ) : null}
               </div>
-              <button type="button" onClick={togglePause} disabled={!flying} aria-pressed={state.paused} aria-label={tr(T.pause, locale)} className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[#eaf4ff] text-lg font-bold text-[#355a9c] disabled:opacity-40">
+              <button type="button" onClick={() => setPaused(!state.paused)} disabled={!flying} aria-pressed={state.paused} aria-label={tr(T.pause, locale)} className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[#eaf4ff] text-lg font-bold text-[#355a9c] disabled:opacity-40">
                 {state.paused ? '▶' : '❚❚'}
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  musicRef.current = !music;
                   game.current?.setMusic(!music);
                   setMusic(!music);
                 }}
@@ -496,21 +565,23 @@ export function ZouipPlayer() {
               </motion.p>
             ) : null}
           </AnimatePresence>
-          <AnimatePresence>
+          <AnimatePresence mode="popLayout">
             {toast ? (
               <motion.p
                 key={toast.id}
                 initial={reduce ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.7 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0 }}
+                exit={{ opacity: 0, transition: { duration: 0.06 } }}
                 transition={{ type: 'spring', stiffness: 420, damping: 20 }}
                 role="status"
-                className={`pointer-events-none absolute inset-x-4 bottom-36 mx-auto w-fit max-w-md rounded-3xl bg-white/95 px-5 py-2 text-center font-display font-bold shadow-xl ring-2 ring-[#ffe066] ${toast.big ? 'text-2xl sm:text-3xl' : 'text-lg sm:text-xl'}`}
+                className={`pointer-events-none absolute inset-x-4 bottom-32 mx-auto max-lg:landscape:bottom-4 w-fit max-w-md rounded-3xl bg-white/95 px-5 py-2 text-center font-display font-bold shadow-xl ring-2 ring-[#ffe066] ${toast.big ? 'text-2xl sm:text-3xl' : 'text-lg sm:text-xl'}`}
               >
                 {toast.text}
               </motion.p>
             ) : null}
           </AnimatePresence>
+
+          {flying && !state.steered && !state.paused ? <ZouipGesture pointer={pointer} reduce={reduce} /> : null}
 
           {/* Mega-Zouip. The TV remote's arrows fly from here, OK fires it. */}
           {flying ? (
@@ -537,8 +608,11 @@ export function ZouipPlayer() {
               <div className="flex flex-col items-center gap-4 rounded-[2rem] bg-white p-6 text-center shadow-2xl">
                 <MascotCutout pose="wave" width={110} glow={false} />
                 <p className="font-display text-2xl font-bold">{tr(T.paused, locale)}</p>
-                <button type="button" data-tv-autofocus="" onClick={togglePause} className="min-h-16 rounded-full bg-[#5b45d6] px-8 py-3 font-display text-2xl font-bold text-white shadow-lg">
+                <button type="button" data-tv-autofocus="" onClick={() => setPaused(false)} className="min-h-20 rounded-full bg-[#5b45d6] px-10 py-4 font-display text-3xl font-bold text-white shadow-lg">
                   ▶ {tr(T.resume, locale)}
+                </button>
+                <button type="button" onClick={toWorlds} className="min-h-14 rounded-full bg-[#eaf4ff] px-6 py-3 font-display text-lg font-bold text-[#355a9c]">
+                  🌍 {tr(T.worlds, locale)}
                 </button>
               </div>
             </div>
@@ -584,13 +658,13 @@ export function ZouipPlayer() {
               <MomentChips moments={outcome.magic} locale={locale} />
             </div>
             <div className="mt-4 flex flex-wrap justify-center gap-3">
-              <button type="button" data-tv-autofocus="" onClick={() => void start(after)} className="min-h-16 rounded-full bg-[#5b45d6] px-7 py-3 font-display text-xl font-bold text-white shadow-lg">
+              <button type="button" data-tv-autofocus="" onClick={() => start(after)} className="min-h-16 rounded-full bg-[#5b45d6] px-7 py-3 font-display text-xl font-bold text-white shadow-lg">
                 {after.emoji} {tr(T.next, locale)} ▶
               </button>
               <button type="button" onClick={toWorlds} className="min-h-14 rounded-full bg-[#eaf4ff] px-6 py-3 font-display text-lg font-bold text-[#355a9c]">
                 🌍 {tr(T.worlds, locale)}
               </button>
-              <button type="button" onClick={() => void start(world)} className="min-h-14 rounded-full bg-[#ffe066] px-6 py-3 font-display text-lg font-bold shadow">
+              <button type="button" onClick={() => start(world)} className="min-h-14 rounded-full bg-[#ffe066] px-6 py-3 font-display text-lg font-bold shadow">
                 ↻ {tr(T.again, locale)}
               </button>
               <Link href="/monde" className="grid min-h-14 place-items-center rounded-full bg-[#eaf4ff] px-6 py-3 font-display text-lg font-bold text-[#355a9c]">
@@ -602,7 +676,11 @@ export function ZouipPlayer() {
         </div>
       ) : null}
 
-      {phase === 'intro' || phase === 'loading' ? (
+      {phase === 'loading' || phase === 'trouble' ? (
+        <ZouipLoading world={world} done={done} text={tr(phase === 'trouble' ? T.trouble : T.loading, locale)} trouble={phase === 'trouble' ? { retry: tr(T.retry, locale), back: tr(T.worlds, locale), onRetry: () => start(world), onBack: toWorlds } : null} />
+      ) : null}
+
+      {phase === 'intro' ? (
         <div className="absolute inset-0 overflow-y-auto bg-gradient-to-b from-[#4aa8ff] via-[#a9dcff] to-[#e6ffd9]">
           <div className="mx-auto flex min-h-full max-w-4xl flex-col items-center justify-center gap-3 p-4 py-4 text-center">
             {/* The real Ziggy in 3D, alive: he waves, blinks and follows the finger. */}
@@ -645,7 +723,7 @@ export function ZouipPlayer() {
                 </div>
                 {players === 2 ? <p className="text-sm font-bold text-[#23386f]">{tr(T.twoHow, locale)}</p> : null}
 
-                <h2 className="font-display text-xl font-bold text-[#1c2f66]">{phase === 'loading' ? tr(T.loading, locale) : tr(T.pick, locale)}</h2>
+                <h2 className="font-display text-xl font-bold text-[#1c2f66]">{tr(T.pick, locale)}</h2>
                 <ul className="grid w-full grid-cols-2 gap-3 sm:grid-cols-5">
                   {WORLDS.map((w, i) => {
                     const got = w.items.filter((x) => save.album.includes(x.id)).length;
@@ -653,8 +731,8 @@ export function ZouipPlayer() {
                       <li key={w.id} className={i === 0 ? 'col-span-2 sm:col-span-1' : ''}>
                         <button
                           type="button"
-                          disabled={!hydrated || phase === 'loading'}
-                          onClick={() => void start(w)}
+                          disabled={!hydrated}
+                          onClick={() => start(w)}
                           data-tv-autofocus={i === 0 ? '' : undefined}
                           className="flex h-full min-h-32 w-full flex-col items-center justify-center gap-1 rounded-[1.8rem] p-3 shadow-lg ring-4 ring-white/80 transition hover:-translate-y-1 active:scale-95 disabled:opacity-60"
                           style={{ background: `linear-gradient(170deg, ${w.sky[0]}, ${w.sky[1]} 60%, ${w.ground[0]} 61%)` }}

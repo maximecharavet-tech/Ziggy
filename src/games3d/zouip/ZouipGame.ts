@@ -1,26 +1,32 @@
 import * as THREE from 'three';
+import { weakChip } from '@/lib/device-power';
 import { FrameClock } from '../kit/clock';
-import { disposeTree, prefersLowPower } from '../kit/look';
+import { disposeTree } from '../kit/look';
 import { makeZiggy, type ZiggyActor } from '../kit/models';
 import { rng } from '../kit/rng';
 import { Confetti } from '../kart/fx';
 import { makeRainbow } from '../kart/scenery';
 import { ScarfTail } from '../kart/kart';
 import { makeProp } from '../kart/props';
-import { makeScarf } from '../ziggy/model';
+import { LID_STEPS, makeScarf } from '../ziggy/model';
+import type { SoundGate } from '../kit/sound-gate';
 import { ZouipAudio } from './audio';
 import type { Paint, ZouipWorld } from './catalog';
 import { Daylight, dayOf } from './day';
-import { BEAM, FINALE_TIME, MAX_LEVEL, WORLD_RADIUS, ZouipSim, loadZouipEngine, type Saucer, type SaucerInput, type Wish, type ZouipEvent, type ZouipStats } from './engine';
-import type { Look, SparkFx, BeamFx } from './look';
+import { BEAM, DETAIL, FINALE_TIME, MAX_LEVEL, WORLD_RADIUS, ZouipSim, lighten, loadZouipEngine, type Saucer, type SaucerInput, type Wish, type ZouipEvent, type ZouipStats } from './engine';
+import { MAP, dataTexture, groundColors, groundMap } from './ground';
+import { scatter, slim } from './fx';
+import type { BeamFx, CrowdFx, Look, SparkFx } from './look';
 import { makeGlLook } from './look-gl';
-import { farGeometry, itemGeometry, makeGroundDecor, makeIsland, makeSaucer, makeTuft, type SaucerModel } from './models';
+import { itemGeometry, levelGeometry, makeGroundDecor, makeIsland, makeSaucer, makeTuft, soupOf, type SaucerModel } from './models';
+import { QUALITY, Pace, firstQuality, keepQuality } from './quality';
 import type { Band, Question } from './questions';
 
 /**
- * Ziggy Zouip ! — the 3D scene. It only draws `ZouipSim`: one InstancedMesh
- * per kind of thing (only what the camera sees is sent), saucers with their
- * light beams, soap bubbles with numbers, the fountain of the end.
+ * Ziggy Zouip ! — the 3D scene. It only draws `ZouipSim`: the things (only
+ * what the camera sees is sent, `Look.crowd`), saucers with their light beams,
+ * soap bubbles with numbers, the fountain of the end. The flight lives in the
+ * engine: if the graphics chip gives up, a new scene goes on with it.
  */
 
 export interface ZouipState {
@@ -38,6 +44,8 @@ export interface ZouipState {
   wish: Wish | null;
   question: Question | null;
   paused: boolean;
+  /** The child has steered for a moment: the gesture is understood. */
+  steered: boolean;
 }
 
 export interface ZouipCallbacks {
@@ -58,16 +66,60 @@ export interface ZouipGameOptions {
   seed: number;
   /** 'auto': WebGPU when the device has it. */
   graphics?: 'auto' | 'webgpu' | 'webgl';
-  /** The graphics chip gave up (very rare): start again with 'webgl' on a new canvas. */
-  onGraphicsLost?: () => void;
+  sound: SoundGate;
+  /** 0–1 while the world is being built. */
+  onProgress?: (done: number) => void;
+  /** Go on with this flight (after `onGraphicsLost`). */
+  flight?: Flight;
+  /** The graphics chip gave up (another app took it…): go on with this flight on a new canvas. */
+  onGraphicsLost?: (flight: Flight) => void;
 }
 
-interface Kind {
-  mesh: THREE.InstancedMesh;
-  /** The simple version, for the ones that look small. */
-  far: THREE.InstancedMesh;
-  mini: THREE.InstancedMesh;
-  index: number;
+/** A flight without its picture. */
+export interface Flight {
+  sim: ZouipSim;
+  t: number;
+  dayT: number;
+  steered: number;
+  paused: boolean;
+}
+
+/** The picture cannot be made this way: try again on a new canvas, more simply. */
+export class GraphicsTrouble extends Error {
+  override name = 'GraphicsTrouble';
+}
+
+/** One kind of thing: its levels of detail, and the width of its shadow. */
+interface Model {
+  levels: THREE.BufferGeometry[];
+  foot: number;
+}
+
+/** Lets the page breathe (the loading picture keeps moving, a tap is heard). */
+const breathe = () =>
+  new Promise<void>((done) => {
+    const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+    if (s?.yield) void s.yield().then(done);
+    else setTimeout(done, 0);
+  });
+
+/** Every model of a world, in small slices of work. */
+async function buildModels(world: ZouipWorld, tell: (done: number) => void): Promise<Model[]> {
+  const out: Model[] = [];
+  let since = performance.now();
+  for (const t of world.items) {
+    const full = itemGeometry(t.model, t.golden);
+    const b = full.boundingBox!;
+    const light = lighten(soupOf(full));
+    out.push({ levels: DETAIL.map((_, level) => levelGeometry(light, level)), foot: Math.min(1.25, ((b.max.x - b.min.x + b.max.z - b.min.z) / 2) * 0.95) });
+    light.free();
+    full.dispose();
+    if (performance.now() - since < 14) continue;
+    tell(out.length / world.items.length);
+    await breathe();
+    since = performance.now();
+  }
+  return out;
 }
 
 interface Ship {
@@ -102,11 +154,10 @@ export class ZouipGame {
   private gone = false;
   private bound = 0;
   private lowPower: boolean;
-  private audio = new ZouipAudio();
+  private audio: ZouipAudio;
   private resize: ResizeObserver;
 
-  private kinds: Kind[] = [];
-  private blobs: THREE.InstancedMesh;
+  private crowd: CrowdFx;
   private ships: Ship[] = [];
   private ziggy: ZiggyActor;
   private scarf = new ScarfTail();
@@ -115,7 +166,7 @@ export class ZouipGame {
   private waves: ReturnType<Look['waves']>;
   private flakes: ReturnType<Look['flakes']> | null = null;
   private meadow: ReturnType<NonNullable<Look['meadow']>> | null = null;
-  private rainbow: THREE.Group | null = null;
+  private rainbow: THREE.Group;
   private day: Daylight;
   private dayT = 0;
   private hemi = new THREE.HemisphereLight();
@@ -124,6 +175,8 @@ export class ZouipGame {
   private fireflies: ReturnType<Look['flakes']> | null = null;
   private rings: { m: THREE.Mesh; core: THREE.Mesh; pop: number }[] = [];
   private stars: THREE.InstancedMesh;
+  private groundTex: THREE.Texture | null = null;
+  private tufts: THREE.InstancedMesh[] = [];
   private wings: [THREE.InstancedMesh, THREE.InstancedMesh] | null = null;
   /** The look at the horizon when the sky opens, 1 → 0. */
   private vista = 0;
@@ -143,8 +196,7 @@ export class ZouipGame {
 
   private sun = new THREE.DirectionalLight('#fff4dc', 2.3);
   private confetti: Confetti;
-  private bubbleGroup = new THREE.Group();
-  private bubbleMeshes: { root: THREE.Group; value: number }[] = [];
+  private bubbles: ReturnType<ZouipGame['makeBubble']>[];
   private arrow: THREE.Group;
   private clouds: THREE.Group | null = null;
 
@@ -159,7 +211,13 @@ export class ZouipGame {
   private hudT = 0;
   private hudKey = '';
   private finished = false;
-  private perf = { frames: 0, time: 0, ratio: 0 };
+  /** Seconds during which the child really steered. */
+  private steered = 0;
+  private quality = 0;
+  private pace = new Pace();
+  private frame = 0;
+  private touch = false;
+  private buzzed = 0;
   private o = new THREE.Object3D();
   private planes = new Float32Array(24);
   private frustum = new THREE.Frustum();
@@ -167,35 +225,54 @@ export class ZouipGame {
   private v = new THREE.Vector3();
   private tint = new THREE.Color();
 
-  /** Loads the engine (Rust) and the best graphics of this device, and prepares every shader. */
+  /** Loads the engine (Rust) and the best graphics of this device, builds the world, and prepares every shader. */
   static async create(canvas: HTMLCanvasElement, opts: ZouipGameOptions, cb: ZouipCallbacks): Promise<ZouipGame> {
+    const tell = (done: number) => opts.onProgress?.(done);
     await loadZouipEngine();
-    const low = prefersLowPower();
-    const want = opts.graphics ?? 'auto';
+    tell(0.1);
     let look: Look | null = null;
-    if (want === 'webgpu' || (want === 'auto' && !low)) {
-      const gpu = 'gpu' in navigator ? await import('./look-gpu') : null;
-      if (gpu && (await gpu.gpuReady(want === 'webgpu'))) look = await gpu.makeGpuLook(canvas, opts.world, () => opts.onGraphicsLost?.());
+    let game: ZouipGame | null = null;
+    let lost = false;
+    try {
+      const strong = !weakChip();
+      const want = opts.graphics ?? 'auto';
+      if (want === 'webgpu' || (want === 'auto' && strong)) look = 'gpu' in navigator ? await (await import('./look-gpu')).makeGpuLook(canvas, opts.world, want === 'webgpu') : null;
+      look ??= makeGlLook(canvas, opts.world, strong);
+      look.onLost = () => (lost = true);
+      tell(0.18);
+      const models = await buildModels(opts.world, (done) => tell(0.18 + done * 0.42));
+      game = new ZouipGame(canvas, look, models, opts, cb);
+      tell(0.62);
+      await game.tuneUp();
+      tell(0.72);
+      game.follow();
+      game.draw(1 / 60); // the camera, the lights and the saucer in their first place
+      await look.warmUp(game.scene, game.camera);
+      if (lost) throw new Error('lost');
+    } catch (e) {
+      // The flight of a broken picture stays good for the next one.
+      if (game) game.dispose(Boolean(opts.flight));
+      else look?.dispose();
+      throw new GraphicsTrouble(e instanceof Error ? e.message : String(e));
     }
-    look ??= makeGlLook(canvas, opts.world, !low);
-    const game = new ZouipGame(canvas, look, opts, cb);
-    await look.warmUp(game.scene, game.camera);
+    const ready = game;
+    look.onLost = () => ready.lose();
+    tell(1);
     if (!game.gone) game.begin();
     return game;
   }
 
-  private constructor(private canvas: HTMLCanvasElement, readonly look: Look, private opts: ZouipGameOptions, private cb: ZouipCallbacks) {
-    const { world, seed } = opts;
+  private constructor(private canvas: HTMLCanvasElement, readonly look: Look, models: Model[], private opts: ZouipGameOptions, private cb: ZouipCallbacks) {
+    const { world, seed, flight } = opts;
     this.lowPower = !look.rich;
     const { renderer } = look;
     renderer.toneMapping = THREE.NeutralToneMapping;
     // No full-screen bloom in WebGL: it veiled the colours in white and halved the frame rate. Lamps, sparks and the beam carry their own glow.
     renderer.toneMappingExposure = 1;
     renderer.shadowMap.enabled = look.rich;
-    // Crisp on good screens; `adapt` steps down if the device needs it.
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, look.rich ? 2 : 1));
     this.shared = look.shared;
     this.shared.uBeamColor.value.set(opts.paint.beam);
+    this.audio = new ZouipAudio(opts.sound, world.id);
     this.sparks = look.sparks();
     this.waves = look.waves();
 
@@ -204,40 +281,7 @@ export class ZouipGame {
     const r = rng(seed + 5);
     this.buildWorld(world, r);
     this.confetti = new Confetti(this.lowPower ? 140 : 280);
-    this.scene.add(look.sky(), this.confetti.mesh, this.bubbleGroup, this.sparks.object, this.waves.group);
-
-    // The models, then the engine (it needs the width of the shadows).
-    const mat = look.toy({ lit: true, extra: world.id === 'espace' ? { emissive: '#251b45' } : {} });
-    const gold = look.toy({ lit: true, roughness: 0.2, metalness: 0.85, extra: { emissive: '#7a4a00', emissiveIntensity: 0.5 } });
-    const geos = world.items.map((t) => itemGeometry(t.model, t.golden));
-    const foot = geos.map((g) => {
-      const b = g.boundingBox!;
-      return Math.min(1.25, ((b.max.x - b.min.x + b.max.z - b.min.z) / 2) * 0.95);
-    });
-    this.sim = new ZouipSim(world, { seed, band: opts.band, level: opts.level, players: opts.players, album: opts.album, foot });
-    // One draw call per kind of thing; the engine writes the matrices, the graphics chip reads them.
-    world.items.forEach((type, index) => {
-      const n = this.sim.first[index + 1] - this.sim.first[index];
-      if (!n) return;
-      const [mesh, far, mini] = [geos[index], farGeometry(geos[index]), farGeometry(geos[index], 6)].map((g, detail) => {
-        const m = new THREE.InstancedMesh(g, type.golden ? gold : mat, n);
-        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        m.frustumCulled = false;
-        m.castShadow = look.rich && detail < 2;
-        this.scene.add(m);
-        return m;
-      });
-      this.kinds.push({ index, mesh, far, mini });
-    });
-    this.blobs = new THREE.InstancedMesh(
-      new THREE.CircleGeometry(0.5, 18).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: '#1c1440', transparent: true, opacity: this.lowPower ? 0.17 : 0.1, depthWrite: false }),
-      this.sim.count
-    );
-    this.blobs.frustumCulled = false;
-    this.blobs.renderOrder = 1;
-    this.scene.add(this.blobs);
-    this.bindMatrices();
+    this.scene.add(look.sky(), this.confetti.mesh, this.sparks.object, this.waves.group);
 
     // The saucers: Ziggy in the first, a friend in the second.
     this.ziggy = makeZiggy({ lowPower: this.lowPower });
@@ -248,17 +292,35 @@ export class ZouipGame {
     rig.mood = 'excited';
     rig.energy = opts.reduceMotion ? 0.4 : 1;
     rig.heartGain = 0.55;
-    this.sim.saucers.forEach((_, i) => this.ships.push(this.makeShip(i)));
+    for (let i = 0; i < (flight?.sim.saucers.length ?? opts.players); i++) this.ships.push(this.makeShip(i));
     look.environment(this.scene, this.ziggy);
 
+    // The engine comes last: making models lighter may move its memory.
+    this.sim = flight?.sim ?? new ZouipSim(world, { seed, band: opts.band, level: opts.level, players: opts.players, album: opts.album, foot: models.map((m) => m.foot) });
+    this.sim.refresh();
+    const { first, count, matrices, version } = this.sim;
+    this.crowd = look.crowd(
+      models.map(({ levels }, i) => ({ levels, first: first[i], places: first[i + 1] - first[i], golden: Boolean(world.items[i].golden) })),
+      count,
+      matrices
+    );
+    this.bound = version;
+    this.scene.add(...this.crowd.objects);
+
+    // Everything that shows up later is here from the start, hidden: its shaders are prepared with the others.
     this.stars = this.makeStars();
     this.makeRings();
     this.arrow = this.makeArrow();
-    this.scene.add(this.arrow);
+    this.bubbles = [0, 1, 2].map(() => this.makeBubble());
+    this.rainbow = makeRainbow(76);
+    this.rainbow.position.set(0, -14, -86);
+    this.rainbow.visible = false;
+    this.scene.add(this.arrow, this.rainbow);
 
+    this.quality = firstQuality(look.kind, look.rich);
     this.resize = new ResizeObserver(() => this.fit());
     this.resize.observe(canvas.parentElement ?? canvas);
-    this.fit();
+    this.applyQuality();
     canvas.addEventListener('pointerdown', this.onDown);
     canvas.addEventListener('pointermove', this.onMove);
     canvas.addEventListener('pointerup', this.onUp);
@@ -268,35 +330,85 @@ export class ZouipGame {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('visibilitychange', this.onVisibility);
-    rig.cue('wave');
+    if (flight) this.takeOver(flight);
+    else rig.cue('wave');
     this.camD = this.wantedDistance();
-    this.camT.set(0, BEAM[1], 1.5);
-    if (opts.reduceMotion) this.opening = 1;
+    const s0 = this.sim.saucers[0];
+    this.camT.set(flight ? s0.x : 0, BEAM[this.sim.level], flight ? s0.z : 1.5);
+    if (opts.reduceMotion || flight) this.opening = 1;
+  }
+
+  /** What would make the flight stutter later is worked out now, in small slices: the instruments, the animals' voices, every blink of Ziggy. */
+  private async tuneUp() {
+    const { audio, opts } = this;
+    const { eyes } = this.ziggy.userData.model;
+    function* work() {
+      yield* audio.prepare(opts.world.items.map((i) => i.voice));
+      for (const eye of eyes) {
+        for (let q = 0; q <= LID_STEPS; q++) {
+          eye.setOpen(q / LID_STEPS, false);
+          yield;
+        }
+        eye.setOpen(1, true);
+        // Half closed for the hidden first image: the eyelids' shader is prepared too.
+        eye.setOpen(0.5, false);
+      }
+    }
+    await breathe();
+    let since = performance.now();
+    for (const _ of work()) {
+      if (performance.now() - since < 14) continue;
+      await breathe();
+      since = performance.now();
+    }
+  }
+
+  /** The engine's memory may have moved: the picture reads it where it is now. */
+  private follow() {
+    this.sim.refresh();
+    if (this.sim.version === this.bound) return;
+    this.bound = this.sim.version;
+    this.crowd.bind(this.sim.matrices);
+  }
+
+  /** Goes on exactly where the lost picture stopped. */
+  private takeOver(f: Flight) {
+    this.t = f.t;
+    this.dayT = f.dayT;
+    this.steered = f.steered;
+    const { sim } = this;
+    this.shower = sim.starN > 0;
+    this.falling = sim.starCount;
+    this.audio.layers = sim.level;
+    if (sim.question) this.showBubbles();
+    this.ships.forEach((sh, i) => {
+      sh.size = BEAM[sim.level];
+      [sh.x, sh.z] = [sim.saucers[i].x, sim.saucers[i].z];
+    });
+    if (sim.phase !== 'fly') {
+      this.homing = 1;
+      this.rainbow.visible = true;
+    }
+    if (sim.phase === 'end') {
+      this.finished = true;
+      this.closing = 1;
+    }
+  }
+
+  /** The graphics chip gave up: the flight goes on elsewhere. */
+  private lose() {
+    if (this.gone) return;
+    const flight: Flight = { sim: this.sim, t: this.t, dayT: this.dayT, steered: this.steered, paused: this.paused };
+    this.dispose(true);
+    this.opts.onGraphicsLost?.(flight);
   }
 
   /** After the shaders are ready: listens, waves, and off we go. */
   private begin() {
     this.emit(true);
-    this.start();
+    if (!document.hidden) this.start();
     this.audio.startMusic();
     if (!this.wantMusic) this.audio.stopMusic();
-  }
-
-  /** The matrices live in the memory of the engine: the meshes read them there. */
-  private bindMatrices() {
-    const s = this.sim;
-    const bind = (m: THREE.InstancedMesh, a: Float32Array) => {
-      (m.instanceMatrix as { array: THREE.TypedArray }).array = a;
-      m.instanceMatrix.needsUpdate = true;
-    };
-    for (const k of this.kinds) {
-      const [a, b] = [s.first[k.index] * 16, s.first[k.index + 1] * 16];
-      bind(k.mesh, s.near.subarray(a, b));
-      bind(k.far, s.far.subarray(a, b));
-      bind(k.mini, s.mini.subarray(a, b));
-    }
-    bind(this.blobs, s.blobs);
-    this.bound = s.version;
   }
 
   /* ───────────── World ───────────── */
@@ -318,32 +430,35 @@ export class ZouipGame {
     this.sun.shadow.radius = 5;
     s.add(this.sun, this.sun.target);
 
-    // A floating island of the world's colour, with its layers of earth.
+    // A floating island: its painted ground, and layers of earth below.
     const R = WORLD_RADIUS + 5;
     const { look } = this;
-    const flat = { plain: true, ground: true };
-    const top = new THREE.Mesh(new THREE.CircleGeometry(R + 0.2, 96).rotateX(-Math.PI / 2), look.toy({ ...flat, extra: { vertexColors: false, color: world.ground[0], polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 } }));
-    top.receiveShadow = true;
-    top.renderOrder = -2;
-    s.add(top);
-    if (world.id !== 'plage') s.add(new THREE.Mesh(makeIsland(world, R, r), look.toy({ plain: true, extra: { side: THREE.DoubleSide } })));
-    // Painted in order on the ground, without depth: no flicker from high above.
-    const { group: decor, ponds, bare, lawns } = makeGroundDecor(world, WORLD_RADIUS, r);
+    const { group: decor, ponds, bare, lawns, craters } = makeGroundDecor(world, WORLD_RADIUS, r);
     if (world.id === 'jardin' || world.id === 'neige') {
       // Springs near the edge, falling into the clouds.
       const falls = [1.15, 2.2, 3.9, 5.6].map((angle, i) => ({ angle: angle + (r() - 0.5) * 0.3, width: 5 + (i % 2) * 2.5 }));
       for (const f of falls) {
         const [x, z] = [Math.cos(f.angle) * (WORLD_RADIUS - 1), Math.sin(f.angle) * (WORLD_RADIUS - 1)];
         ponds.push({ x, z, rx: f.width * 0.75, rz: f.width * 0.75 });
-        bare.push({ x, z, rx: f.width * 0.85, rz: f.width * 0.85 });
+        bare.push({ x, z, rx: f.width * 0.9, rz: f.width * 0.9 });
       }
       s.add(look.falls(falls, R));
     }
+    this.groundTex = dataTexture(groundMap(world, { ponds, lawns, craters }, r), MAP, false);
+    const top = new THREE.Mesh(
+      new THREE.CircleGeometry(R + 0.2, 96).rotateX(-Math.PI / 2),
+      look.toy({ plain: true, ground: { world: world.id, map: this.groundTex, colors: groundColors(world), rich: look.rich }, extra: { vertexColors: false, color: '#ffffff', polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 } })
+    );
+    top.receiveShadow = true;
+    top.renderOrder = -2;
+    s.add(top);
+    if (world.id !== 'plage') s.add(new THREE.Mesh(makeIsland(world, R, r), look.toy({ plain: true, extra: { side: THREE.DoubleSide } })));
+    // Painted in order on the ground, without depth: no flicker from high above.
     decor.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
       (m.material as THREE.Material).dispose();
-      m.material = look.toy({ ...flat, extra: { depthWrite: false } });
+      m.material = look.toy({ plain: true, grain: true, extra: { depthWrite: false } });
       m.renderOrder = -1; // on the mesh only: on a Group it would sort the whole group first
       m.castShadow = false;
       m.receiveShadow = true;
@@ -359,23 +474,26 @@ export class ZouipGame {
       this.meadow = look.meadow(bare, world.id === 'ville' ? lawns : null);
       s.add(this.meadow.object);
     }
-    const n = world.id === 'jardin' && this.meadow ? 1 : this.lowPower ? 420 : world.id === 'jardin' ? 2200 : 900;
-    const tufts = new THREE.InstancedMesh(makeTuft(world.id), look.toy({ plain: true, wind: world.id === 'jardin' }), n);
+    // Tufts of grass, shells, lumps of snow, crystals. In town, grass on the lawns only.
+    const town = world.id === 'ville';
+    const n = this.meadow ? 0 : this.lowPower ? 420 : world.id === 'jardin' ? 2200 : 900;
+    const places: THREE.Matrix4[] = [];
     for (let i = 0; i < n; i++) {
       const a = r() * TAU;
-      const d = r() ** 0.65 * (WORLD_RADIUS + 2);
-      this.o.position.set(Math.cos(a) * d, 0.02, Math.sin(a) * d);
-      const { x, z } = this.o.position;
-      if (ponds.some((q) => Math.hypot((x - q.x) / q.rx, (z - q.z) / q.rz) < 1.2)) this.o.position.y = -3;
-      // No paving stones on the streets.
-      if (world.id === 'ville' && (Math.min(Math.abs(x), Math.abs(z)) < 4.4 || Math.abs(d - 41.5) < 4.4)) this.o.position.y = -3;
+      const lawn = town ? lawns[i % lawns.length] : null;
+      const d = lawn ? Math.sqrt(r()) * lawn.rx * 0.95 : r() ** 0.65 * (WORLD_RADIUS + 2);
+      const [x, z] = [(lawn?.x ?? 0) + Math.cos(a) * d, (lawn?.z ?? 0) + Math.sin(a) * d];
+      if (!lawn && bare.some((q) => Math.hypot((x - q.x) / q.rx, (z - q.z) / q.rz) < 1.05)) continue;
+      this.o.position.set(x, 0.02, z);
       this.o.rotation.set(0, r() * TAU, 0);
-      this.o.scale.setScalar((0.7 + r() * 0.8) * (0.8 + d / 45));
+      this.o.scale.setScalar((0.7 + r() * 0.8) * (0.8 + Math.hypot(x, z) / 45));
       this.o.updateMatrix();
-      tufts.setMatrixAt(i, this.o.matrix);
+      places.push(this.o.matrix.clone());
     }
-    tufts.receiveShadow = true;
-    s.add(tufts);
+    const cell = look.kind === 'webgl' ? 30 : 400;
+    this.tufts = scatter(makeTuft(world.id), look.toy({ plain: true, wind: town || world.id === 'jardin' }), places, (p) => `${Math.floor(p.x / cell)} ${Math.floor(p.z / cell)}`);
+    for (const t of this.tufts) t.receiveShadow = true;
+    if (n) s.add(...this.tufts);
     if (world.id === 'plage') {
       const sea = look.water([{ x: 0, z: 0, rx: 460, rz: 460 }], { deep: '#12a5cf', light: '#6fe6ea' }, { y: -1.3, foam: false, scale: 0.35 });
       const lagoon = look.water([{ x: 0, z: 0, rx: R + 9, rz: R + 9 }], { deep: '#3fd0dd', light: '#c4fbf6' }, { y: -0.7, scale: 0.6, shore: 0.09 });
@@ -419,8 +537,9 @@ export class ZouipGame {
     const { look } = this;
     const model = makeSaucer(paint, (c, p) => look.lamp(c, p));
     const hull = model.body.children[0].children[0] as THREE.Mesh;
+    hull.geometry = slim(hull.geometry, 0);
     (hull.material as THREE.Material).dispose();
-hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === 'or' ? 0.18 : 0.32, metalness: paint.id === 'or' ? 0.8 : 0.1 });
+    hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === 'or' ? 0.18 : 0.32, metalness: paint.id === 'or' ? 0.8 : 0.1 });
     if (i === 0) {
       // Big enough to see his face from the sky, leaning back to look at the child.
       this.ziggy.scale.setScalar(0.94);
@@ -439,9 +558,19 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       });
       model.seat.add(cat);
     }
+    // The shadow only needs the big shapes: the hull (a plain disc does it), the head, the body, the antennas.
+    model.root.updateMatrixWorld(true);
     model.body.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) o.castShadow = !this.lowPower && !((o as THREE.Mesh).material as THREE.Material).transparent;
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.geometry.getAttribute('position')) return;
+      if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+      m.castShadow = !this.lowPower && m !== hull && !(m.material as THREE.Material).transparent && m.geometry.boundingSphere!.radius * m.matrixWorld.getMaxScaleOnAxis() > 0.17;
     });
+    if (!this.lowPower) {
+      const disc = new THREE.Mesh(new THREE.SphereGeometry(1.17, 28, 6).scale(1, 0.2, 1), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+      disc.castShadow = true;
+      model.body.add(disc);
+    }
     const beam = look.beam(paint.beam);
     const halo = look.halo(model.lamps.at, model.lamps.colors);
     model.rim.add(halo.object);
@@ -468,7 +597,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     for (let i = 0; i < 8; i++) {
       const c = PARTY[i % PARTY.length];
       const m = new THREE.Mesh(hoop, this.look.lamp(c, 1.15));
-      const core = new THREE.Mesh(veil, new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, fog: false }));
+      const core = new THREE.Mesh(veil, new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.35, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false, fog: false }));
       core.renderOrder = 3;
       m.add(core);
       m.visible = false;
@@ -504,10 +633,27 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     return g;
   }
 
-  private bubble(value: number): THREE.Group {
+  /** A soap bubble for a number. Three are made at the start and painted again for each question. */
+  private makeBubble() {
     const c = document.createElement('canvas');
     c.width = c.height = 256;
-    const g = c.getContext('2d')!;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const ball = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, fog: false }));
+    ball.renderOrder = 8;
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.8, depthWrite: false }));
+    ring.renderOrder = 2;
+    const root = new THREE.Group();
+    root.add(ball, ring);
+    root.visible = false;
+    this.scene.add(root);
+    this.paintBubble({ canvas: c, tex }, 0); // an empty canvas cannot be sent to the graphics chip
+    return { root, ball, ring, tex, canvas: c };
+  }
+
+  private paintBubble(b: { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }, value: number) {
+    const g = b.canvas.getContext('2d')!;
+    g.clearRect(0, 0, 256, 256);
     const grad = g.createRadialGradient(100, 90, 10, 128, 128, 124);
     grad.addColorStop(0, '#ffffff');
     grad.addColorStop(0.65, '#eef7ff');
@@ -538,15 +684,11 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
         g.fill();
       }
     }
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, fog: false }));
-    sp.renderOrder = 8;
-    const root = new THREE.Group();
-    const ringM = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.8, depthWrite: false }));
-    ringM.renderOrder = 2;
-    root.add(sp, ringM);
-    return root;
+    b.tex.needsUpdate = true;
+  }
+
+  private showBubbles() {
+    this.sim.bubbles.forEach((b, i) => this.paintBubble(this.bubbles[i], b.value));
   }
 
   /* ───────────── Controls ───────────── */
@@ -559,10 +701,24 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.look.resized(h * this.look.renderer.getPixelRatio(), this.camera.fov);
+    // A paused picture is drawn once more (a turned phone).
+    if (this.paused) this.look.render(this.scene, this.camera, 0);
+  }
+
+  private applyQuality() {
+    const q = QUALITY[this.quality];
+    this.look.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.ratio));
+    this.look.effects(q.effects);
+    // Shadows fade out rather than being switched off: every shader would have to be prepared again.
+    const { shadow } = this.sun;
+    shadow.autoUpdate = q.shadows === 1;
+    shadow.intensity = q.shadows ? 1 : 0;
+    this.fit();
   }
 
   private onDown = (e: PointerEvent) => {
     this.canvas.setPointerCapture?.(e.pointerId);
+    this.touch = e.pointerType === 'touch';
     let ship = 0;
     if (this.ships.length === 2) {
       // Each finger takes the nearest free saucer.
@@ -622,8 +778,8 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       this.stop();
       this.audio.setPaused(true);
       this.onBlur();
-    } else {
-      if (!this.paused) this.audio.setPaused(false);
+    } else if (!this.paused) {
+      this.audio.setPaused(false);
       this.start();
     }
   };
@@ -674,6 +830,15 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     this.audio.setPaused(p);
     this.onBlur();
     this.emit(true);
+    // Nothing moves: the picture stays, the battery rests.
+    if (p) this.stop();
+    else this.start();
+  }
+  /** A tiny buzz in the hand (Android), never with reduced motion. */
+  private buzz(pattern: number | number[], gap = 0) {
+    if (!this.touch || this.opts.reduceMotion || this.t - this.buzzed < gap) return;
+    this.buzzed = this.t;
+    navigator.vibrate?.(pattern);
   }
 
   /* ───────────── Loop ───────────── */
@@ -694,46 +859,34 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     this.raf = requestAnimationFrame(this.loop);
     const raw = this.clock.getDelta();
     const dt = Math.min(0.1, raw);
-    if (!this.paused) {
-      this.t += dt;
-      // Fixed steps: the same game at 30 or 120 images per second.
-      this.acc += dt;
-      const inputs = this.inputs();
-      const n = Math.floor(this.acc * 60);
-      if (n) {
-        this.acc -= n / 60;
-        this.sim.step(n, inputs);
-      }
-      for (const e of this.sim.drain()) this.react(e);
-      this.draw(dt);
-      this.hudT -= dt;
-      if (this.hudT <= 0) this.emit();
+    this.t += dt;
+    // Fixed steps: the same game at 30 or 120 images per second.
+    this.acc += dt;
+    const inputs = this.inputs();
+    if (inputs.some((d) => Math.hypot(d.dx, d.dz) > 0.25)) this.steered += dt;
+    const n = Math.floor(this.acc * 60);
+    if (n) {
+      this.acc -= n / 60;
+      this.sim.step(n, inputs);
     }
-    this.look.render(this.scene, this.camera, this.paused ? 0 : dt);
-    this.adapt(raw);
+    for (const e of this.sim.drain()) this.react(e);
+    if (this.gone) return;
+    this.draw(dt);
+    this.hudT -= dt;
+    if (this.hudT <= 0) this.emit();
+    if (++this.frame % 2 === 0 && QUALITY[this.quality].shadows === 2) this.sun.shadow.needsUpdate = true;
+    this.look.render(this.scene, this.camera, dt);
+    if (this.opening >= 1) this.adapt(raw);
   };
 
   private adapt(raw: number) {
-    const p = this.perf;
-    p.frames++;
-    p.time += raw;
-    if (p.time < 2.5) return;
-    const fps = p.frames / p.time;
-    p.frames = p.time = 0;
-    const { renderer } = this.look;
-    p.ratio ||= renderer.getPixelRatio();
-    // The first seconds are not a measure. (Also skipped while paused.)
-    if (this.t < 5 || this.paused) return;
-    // Sharpness first, then the glow, then the shadows, then sharpness again.
-    if (fps < 42 && p.ratio > 1.3) p.ratio = Math.max(1.25, p.ratio * 0.8);
-    else if (fps < 42 && this.look.lighten()) return;
-    else if (fps < 38 && this.sun.castShadow) {
-      this.sun.castShadow = false;
-      return;
-    } else if (fps < 32 && p.ratio > 0.62) p.ratio = Math.max(0.6, p.ratio - 0.15);
-    else return;
-    renderer.setPixelRatio(p.ratio);
-    this.fit();
+    const step = this.pace.tick(raw);
+    if (!step) return;
+    const q = Math.min(QUALITY.length - 1, Math.max(0, this.quality + step));
+    if (q === this.quality) return;
+    this.quality = q;
+    keepQuality(this.look.kind, q);
+    this.applyQuality();
   }
 
   private emit(force = false) {
@@ -753,6 +906,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       wish: s.wish ? { ...s.wish } : null,
       question: s.question,
       paused: this.paused,
+      steered: this.steered > 0.9,
     };
     const key = JSON.stringify(st);
     if (!force && key === this.hudKey) return;
@@ -771,13 +925,14 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     switch (e.kind) {
       case 'zouip': {
         a.zouip(e.combo, e.item.type.cls);
-        if (e.item.type.alive || e.item.type.cls >= 4 || e.combo % 4 === 0) a.voice(e.item.type.voice);
+        if (e.item.type.alive || e.item.type.cls >= 4 || e.combo % 4 === 0) a.voice(e.item.type.voice, e.item.type.cls);
         const sh = this.ships[e.by];
         const y = sh.size * (ALT - 0.3);
         const big = Math.min(1.4, e.item.size / R + 0.45);
         // Stars burst out of the hatch.
         this.sparks.emit(sh.x, y, sh.z, now, { color: e.item.type.golden ? ['#ffd23f', '#fff6c9'] : PARTY, n: Math.round((5 + big * 6) * party), size: R * 0.26 * big, speed: R * 2.2, up: R * 0.8, gravity: R * 3, life: 0.7, kind: 1 });
         this.sparks.emit(sh.x, y, sh.z, now, { color: this.opts.paint.beam, n: Math.round(6 * party), size: R * 0.5, speed: R * 1.6, life: 0.4 });
+        this.buzz(e.item.type.cls >= this.sim.level ? 14 : 7, 0.09);
         if (e.item.type.cls >= this.sim.level) this.waves.open(sh.x, y, sh.z, R * 1.5, this.opts.paint.beam, 0.45, 1);
         if (e.combo > 0 && e.combo % 10 === 0) {
           if (!rig.busy) rig.cue('giggle');
@@ -800,6 +955,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       case 'grow':
         a.fx('grow');
         a.layers = e.level;
+        this.buzz([20, 30, 35]);
         rig.cue('cheer');
         this.shake = 0.55;
         this.boom = 1;
@@ -816,8 +972,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
         if (!rig.busy) rig.cue('think');
         break;
       case 'question':
-        this.bubbleMeshes = this.sim.bubbles.map((b) => ({ root: this.bubble(b.value), value: b.value }));
-        this.bubbleMeshes.forEach((b) => this.bubbleGroup.add(b.root));
+        this.showBubbles();
         break;
       case 'right':
         a.fx('right');
@@ -826,7 +981,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
         this.confetti.burst(at(s0, R * 1.5), 80, R * 1.4, R * 2.2);
         this.waves.open(s0.x, 0.3, s0.z, R * 4, '#8ce99a', 1, 1.8);
         this.sparks.emit(s0.x, R * ALT, s0.z, now, { color: PARTY, n: Math.round(70 * party), size: R * 0.4, speed: R * 4, up: R, gravity: R * 2, life: 1.5, kind: 1 });
-        this.clearBubbles();
+        this.buzz([15, 40, 15]);
         break;
       case 'wrong': {
         a.fx('wrong');
@@ -847,6 +1002,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
         break;
       case 'giant':
         a.fx('giant');
+        this.buzz([60, 40, 90]);
         this.shake = 1;
         this.waves.open(e.item.x, 0.3, e.item.z, R * 2.6, '#ffffff', 1.4, 1.6);
         this.sparks.emit(e.item.x, 0.4, e.item.z, now, { color: '#fff3dc', n: Math.round(50 * party), size: R * 0.32, speed: R * 1.4, ring: e.item.size * 0.45, flat: true, up: 1, life: 1.6, kind: 2 });
@@ -854,6 +1010,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       case 'sky':
         // Up we go: the horizon, the first stars, and the islands of the sky.
         a.fx('sky');
+        a.mood = 'night';
         this.vista = 1;
         this.shake = 0.7;
         this.boom = 1;
@@ -900,13 +1057,14 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
       case 'home':
         a.fx('home');
         rig.cue('cheer');
-        this.clearBubbles();
+        a.mood = 'home';
+        this.shower = false;
+        this.buzz([40, 60, 40, 60, 80]);
         this.boom = 1;
         this.confetti.burst(at(s0, R * 1.8), 140, R * 1.6, R * 2.4);
         PARTY.slice(0, 4).forEach((c, i) => this.waves.open(s0.x, R * ALT, s0.z, R * (1.2 + i * 0.6), c, 0.9 + i * 0.25, 0.8));
-        this.rainbow = makeRainbow(76);
-        this.rainbow.position.set(0, -14, -86);
-        this.scene.add(this.rainbow);
+        this.rainbow.visible = true;
+        this.rainbow.scale.setScalar(0.05);
         break;
       case 'end':
         this.finished = true;
@@ -916,19 +1074,6 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     }
     this.cb.onEvent(e);
     if (e.kind !== 'zouip' && e.kind !== 'toobig') this.emit();
-  }
-
-  private clearBubbles() {
-    for (const b of this.bubbleMeshes) {
-      this.bubbleGroup.remove(b.root);
-      // Not `disposeTree`: every THREE.Sprite shares one geometry, and the sparks use it too.
-      const [sprite, ring] = b.root.children as [THREE.Sprite, THREE.Mesh];
-      sprite.material.map?.dispose();
-      sprite.material.dispose();
-      ring.geometry.dispose();
-      (ring.material as THREE.Material).dispose();
-    }
-    this.bubbleMeshes = [];
   }
 
   /* ───────────── Drawing ───────────── */
@@ -1025,7 +1170,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     fog.far = this.camD * 4.5 + 240;
 
     const span = this.camD * 0.95;
-// A low sun in the evening: long shadows.
+    // A low sun in the evening: long shadows.
     const low = this.day.light.gold;
     this.sun.position.set(this.camT.x + span * (0.6 + low * 0.55), span * (1.25 - low * 0.6), this.camT.z + span * (0.75 + low * 0.15));
     this.sun.target.position.copy(this.camT);
@@ -1044,12 +1189,7 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     this.drawArrow(motion);
     this.waves.update(dt);
     if (this.clouds) this.clouds.rotation.y += dt * 0.006 * motion;
-    if (this.rainbow) {
-      const g = this.rainbow;
-      const q = Math.min(1, g.scale.x + dt * 0.8);
-      g.scale.setScalar(g.userData.on ? q : 0.05);
-      g.userData.on = true;
-    }
+    if (this.rainbow.visible) this.rainbow.scale.setScalar(Math.min(1, this.rainbow.scale.x + dt * 0.8));
     if (finale && sim.phase === 'finale' && this.t > this.partyAt) {
       // Fireworks behind the island while everybody flies home.
       this.partyAt = this.t + (this.lowPower ? 0.75 : 0.38);
@@ -1064,6 +1204,8 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     const dark = this.day.light.night;
     this.fireflies?.update(this.camT, this.camD, dt, motion, Math.max(0, dark - 0.25) * 0.9);
     this.meadow?.update(this.camT, this.camD);
+    // From high above, a tuft is smaller than a pixel.
+    for (const t of this.tufts) t.visible = this.camD < 135;
     this.confetti.update(dt);
     this.drawZiggy(dt, motion);
   }
@@ -1142,30 +1284,23 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     const gpu = this.look.kind === 'webgpu';
     this.frustum.setFromProjectionMatrix(this.pv.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse), gpu ? THREE.WebGPUCoordinateSystem : THREE.WebGLCoordinateSystem);
     this.frustum.planes.forEach((p, i) => this.planes.set([p.normal.x, p.normal.y, p.normal.z, p.constant], i * 4));
-    // The engine chooses what is visible, near or far, and writes every matrix.
+    // The engine chooses what is visible and how detailed, and writes every matrix. A lighter model is used when its
+    // difference is smaller than about half a pixel.
+    const perUnit = (this.canvas.clientHeight || 600) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    const enough = (level: number) => (0.6 * QUALITY[this.quality].lod) / (DETAIL[level] * perUnit);
     const blobs = sim.draw({
       t: this.t,
       motion,
       tiny: sim.phase === 'fly' ? this.camD * 0.0065 : 0,
       cam: this.camera.position,
-      near: 0.075,
-      mini: 0.02,
+      steps: [enough(1), enough(2), enough(3)],
       margin: this.lowPower ? 0.75 : 1.4,
       floor: this.opts.world.id === 'plage',
       ships: this.ships.map((s) => ({ x: s.x, z: s.z, hatch: s.size * (ALT - 0.4) })),
       planes: this.planes,
     });
-    if (sim.version !== this.bound) this.bindMatrices();
-    for (const k of this.kinds) {
-      for (const [m, n] of [[k.mesh, sim.nearN[k.index]], [k.far, sim.farN[k.index]], [k.mini, sim.miniN[k.index]]] as const) {
-        m.count = n;
-        m.visible = n > 0;
-        if (n) m.instanceMatrix.needsUpdate = true;
-      }
-    }
-    this.blobs.count = blobs;
-    this.blobs.visible = blobs > 0;
-    this.blobs.instanceMatrix.needsUpdate = true;
+    this.follow();
+    this.crowd.update(sim.counts, blobs);
     const down = sim.landings();
     if (down.length) this.audio.fx('land');
     for (const d of down.slice(0, 6))
@@ -1269,18 +1404,18 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
   }
 
   private drawBubbles(motion: number) {
-    for (let i = 0; i < this.bubbleMeshes.length; i++) {
-      const b = this.sim.bubbles[i];
-      const m = this.bubbleMeshes[i];
-      if (!b) continue;
-      m.root.visible = !b.gone;
-      m.root.position.set(b.x, 0.14, b.z);
-      const right = this.sim.hint && this.sim.hint.x === b.x && this.sim.hint.z === b.z;
-      const s = b.r * (right ? 1.12 + 0.1 * Math.sin(this.t * 6) * motion : 1);
-      m.root.children[0].position.y = b.r * (0.95 + 0.12 * Math.sin(this.t * 2 + i) * motion);
-      m.root.children[0].scale.setScalar(s * 2);
-      m.root.children[1].scale.setScalar(b.r);
-    }
+    const list = this.sim.question ? this.sim.bubbles : [];
+    const { hint } = this.sim;
+    this.bubbles.forEach(({ root, ball, ring }, i) => {
+      const b = list[i];
+      root.visible = Boolean(b) && !b.gone;
+      if (!root.visible) return;
+      root.position.set(b.x, 0.14, b.z);
+      const right = hint && hint.x === b.x && hint.z === b.z;
+      ball.position.y = b.r * (0.95 + 0.12 * Math.sin(this.t * 2 + i) * motion);
+      ball.scale.setScalar(b.r * 2 * (right ? 1.12 + 0.1 * Math.sin(this.t * 6) * motion : 1));
+      ring.scale.setScalar(b.r);
+    });
   }
 
   /** A yellow arrow around the saucer, pointing to something to lift (when it is not on the screen centre). */
@@ -1300,10 +1435,11 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
 
   /** Test hook: numbers about the last image. */
   info() {
-    return { ...this.look.info(), kind: this.look.kind, lowPower: this.lowPower, things: this.sim.count };
+    return { ...this.look.info(), kind: this.look.kind, lowPower: this.lowPower, things: this.sim.count, quality: this.quality };
   }
 
-  dispose() {
+  /** `keepFlight`: the engine goes on with another picture. */
+  dispose(keepFlight = false) {
     if (this.gone) return;
     this.gone = true;
     this.stop();
@@ -1319,15 +1455,11 @@ hull.material = look.toy({ still: true, varnish: true, roughness: paint.id === '
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.audio.dispose();
-    for (const k of this.kinds) {
-      k.mesh.dispose();
-      k.far.dispose();
-      k.mini.dispose();
-    }
-    this.blobs.dispose();
+    this.crowd.dispose();
+    this.groundTex?.dispose();
     disposeTree(this.scene);
     this.look.dispose();
-    this.sim.dispose();
+    if (!keepFlight) this.sim.dispose();
   }
 }
 

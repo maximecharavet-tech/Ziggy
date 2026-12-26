@@ -1,7 +1,23 @@
 import type * as THREE from 'three';
-import type { ZouipWorld } from './catalog';
 import type { Fall, Pond, Shared, SparkOptions, ToyOptions } from './fx';
 import type { BareSpot } from './models';
+
+/** One kind of thing: its models from the full one to the simplest, and its place in the engine's matrices. */
+export interface CrowdKind {
+  levels: THREE.BufferGeometry[];
+  first: number;
+  places: number;
+  golden: boolean;
+}
+/** Every thing of the world, drawn straight from the engine's matrices. */
+export interface CrowdFx {
+  objects: THREE.Object3D[];
+  /** After each `sim.draw`: how many of each kind and level, and how many shadows. */
+  update(counts: Uint32Array, blobs: number): void;
+  /** The engine's memory moved: the matrices are read there from now on. */
+  bind(matrices: Float32Array): void;
+  dispose(): void;
+}
 
 /**
  * Everything the scene needs from the graphics side. Two versions:
@@ -16,6 +32,8 @@ export interface Look {
   /** Rich version of the models, reflections, shadows. */
   readonly rich: boolean;
   toy(o?: Omit<ToyOptions, 'shared' | 'shiny'> & { plain?: boolean; still?: boolean }): THREE.Material;
+  /** All the things. `places`: how many matrices in each part of `matrices` (the levels, then the shadows). */
+  crowd(kinds: CrowdKind[], places: number, matrices: Float32Array): CrowdFx;
   /** A lamp: shines by itself. */
   lamp(color: string, power: number): THREE.Material;
   sky(): THREE.Object3D;
@@ -37,10 +55,12 @@ export interface Look {
   /** Prepares every shader before the first image: no hiccup at the start. */
   warmUp(scene: THREE.Scene, camera: THREE.PerspectiveCamera): Promise<void>;
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, dt: number): void;
+  /** Called once if the graphics chip gives up (another app took it, the driver restarted…). */
+  onLost?: () => void;
   /** After a resize: height of the picture in pixels. */
   resized(pixelHeight: number, fov: number): void;
-  /** Drops the most expensive effect; false when there is nothing left to drop. */
-  lighten(): boolean;
+  /** 2 = everything, 1 = without the glow, 0 = fewer sparks and less grass. */
+  effects(level: number): void;
   info(): { calls: number; triangles: number };
   dispose(): void;
 }
@@ -49,7 +69,7 @@ export interface LookRenderer {
   setPixelRatio(r: number): void;
   getPixelRatio(): number;
   setSize(w: number, h: number, style?: boolean): void;
-  shadowMap: { enabled: boolean; type: THREE.ShadowMapType };
+  shadowMap: { enabled: boolean; type: THREE.ShadowMapType; needsUpdate: boolean };
   toneMapping: THREE.ToneMapping;
   toneMappingExposure: number;
 }
@@ -64,5 +84,3 @@ export interface BeamFx {
   spot: THREE.Object3D;
   uniforms: { uPower: { value: number }; uMega: { value: number }; uSize: { value: number } };
 }
-
-export type LookFactory = (canvas: HTMLCanvasElement, world: ZouipWorld) => Promise<Look | null>;

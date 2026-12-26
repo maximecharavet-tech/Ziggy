@@ -1,9 +1,12 @@
 //! What the camera sees, ready for the graphics chip: one 4×4 matrix per
-//! visible thing, sorted by kind and by level of detail (three), plus their shadows.
-//! Nothing is allocated here: the buffers are made once and reused.
+//! visible thing, sorted by kind and by level of detail, plus their shadows.
+//! One block of memory, made once and reused: the page sends it to the chip as it is.
 
 use crate::sim::{home_flight, Phase, Sim};
 use crate::world::State;
+
+/// Levels of detail, from the full model to the simplest.
+pub const LEVELS: usize = 4;
 
 /// What the page gives for one picture.
 pub struct View {
@@ -13,10 +16,9 @@ pub struct View {
     pub motion: f32,
     /// Smaller things are not drawn at all.
     pub tiny: f32,
-    /// Where the camera is, and how big (size ÷ distance) a thing must look to deserve its full model, or its simple one.
     pub cam: [f32; 3],
-    pub near: f32,
-    pub mini: f32,
+    /// A thing that looks smaller than `steps[i]` (size ÷ distance) is drawn with the model of level i + 1.
+    pub steps: [f32; LEVELS - 1],
     /// Margin around a thing (its shadow can enter the picture first).
     pub margin: f32,
     /// There is something to throw a shadow on around the island too (the sea).
@@ -31,15 +33,12 @@ pub struct View {
 pub type Landing = [f32; 3];
 
 pub struct Drawing {
-    /// First matrix of each kind in `near` and `far`.
+    /// First matrix of each kind, the same in every level.
     pub first: Vec<u32>,
-    pub near: Vec<f32>,
-    pub far: Vec<f32>,
-    pub mini: Vec<f32>,
-    pub near_n: Vec<u32>,
-    pub far_n: Vec<u32>,
-    pub mini_n: Vec<u32>,
-    pub blobs: Vec<f32>,
+    /// All the matrices in one block, as many places as things in each part: the levels, then the shadows.
+    pub matrices: Vec<f32>,
+    /// How many are used: every kind of level 0, then level 1…
+    pub counts: Vec<u32>,
     pub blob_n: u32,
     pub landings: Vec<Landing>,
 }
@@ -57,22 +56,16 @@ impl Drawing {
         let n = sim.items.len();
         Drawing {
             first,
-            near: vec![0.0; n * 16],
-            far: vec![0.0; n * 16],
-            mini: vec![0.0; n * 16],
-            near_n: vec![0; kinds],
-            far_n: vec![0; kinds],
-            mini_n: vec![0; kinds],
-            blobs: vec![0.0; n * 16],
+            matrices: vec![0.0; (LEVELS + 1) * n * 16],
+            counts: vec![0; LEVELS * kinds],
             blob_n: 0,
             landings: Vec::with_capacity(64),
         }
     }
 
     pub fn update(&mut self, sim: &mut Sim, v: &View) {
-        self.near_n.fill(0);
-        self.far_n.fill(0);
-        self.mini_n.fill(0);
+        self.counts.fill(0);
+        let (kinds, places) = (sim.kinds.len(), sim.items.len());
         self.blob_n = 0;
         self.landings.clear();
         let fly = sim.phase == Phase::Fly;
@@ -155,22 +148,16 @@ impl Drawing {
             }
             let look =
                 size / ((x - v.cam[0]).powi(2) + (y - v.cam[1]).powi(2) + (z - v.cam[2]).powi(2)).sqrt().max(0.1);
-            let (list, count) = if look < v.mini {
-                (&mut self.mini, &mut self.mini_n)
-            } else if look < v.near {
-                (&mut self.far, &mut self.far_n)
-            } else {
-                (&mut self.near, &mut self.near_n)
-            };
-            let kind = it.kind as usize;
-            let at = (self.first[kind] + count[kind]) as usize * 16;
-            count[kind] += 1;
-            matrix(&mut list[at..at + 16], [x, y, z], yaw, tx, tz, size / sq.sqrt(), size * sq);
+            let level = v.steps.iter().filter(|&&q| look < q).count();
+            let count = &mut self.counts[level * kinds + it.kind as usize];
+            let at = (level * places + (self.first[it.kind as usize] + *count) as usize) * 16;
+            *count += 1;
+            matrix(&mut self.matrices[at..at + 16], [x, y, z], yaw, tx, tz, size / sq.sqrt(), size * sq);
             // No shadow in the empty sky.
             if y < it.size * 2.0 && (v.floor || x * x + z * z < 84.0 * 84.0) {
                 let w = it.size * k.foot * (1.0 - 0.3 * (y / it.size).clamp(0.0, 1.0));
                 let b = self.blob_n as usize * 16;
-                let m = &mut self.blobs[b..b + 16];
+                let m = &mut self.matrices[LEVELS * places * 16 + b..][..16];
                 m.copy_from_slice(&[
                     w,
                     0.0,

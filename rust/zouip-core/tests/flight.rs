@@ -6,7 +6,7 @@ use zouip_core::sim::{home_flight, Band, Event, Phase, Sim, FINALE_TIME};
 use zouip_core::world::{Kind, State, BEAM, COUNT, NEED, POINTS, ROAM, WORLD_RADIUS};
 
 fn kinds() -> Vec<Kind> {
-    let k = |cls, alive, golden| Kind { cls, float: 0.0, foot: 0.9, alive, golden };
+    let k = |cls, alive, golden| Kind { cls, foot: 0.9, alive, golden, ..Default::default() };
     let mut v = Vec::new();
     for (cls, n) in [(1, 3), (2, 4), (3, 3), (4, 3), (5, 2), (6, 2), (7, 1), (8, 2), (9, 2), (10, 1)] {
         for i in 0..n {
@@ -42,6 +42,86 @@ fn islands_are_full_inside_the_edge_and_never_piled_up() {
             }
         }
     }
+}
+
+/// The town: cars on its round road, planes that turn in the sky.
+fn town() -> Vec<Kind> {
+    let mut v = kinds();
+    for k in v.iter_mut().filter(|k| k.cls == 5) {
+        (k.turn, k.road) = (0.12, 41.5);
+    }
+    if let Some(k) = v.iter_mut().find(|k| k.cls == 8) {
+        k.turn = 0.04;
+    }
+    v
+}
+
+#[test]
+fn cars_keep_to_the_road_and_planes_turn_in_the_sky() {
+    for seed in 0..8 {
+        let mut s = Sim::new(town(), seed, Band::Middle, 2, 1);
+        for cls in 1..=10 {
+            let n = s.items.iter().filter(|i| i.cls == cls && !s.kinds[i.kind as usize].golden).count();
+            assert!(n >= COUNT[cls as usize], "seed {seed}, class {cls}: {n}");
+        }
+        let cars: Vec<usize> = (0..s.items.len()).filter(|&i| s.items[i].cls == 5 && s.items[i].turn != 0.0).collect();
+        let planes: Vec<usize> =
+            (0..s.items.len()).filter(|&i| s.items[i].cls == 8 && s.items[i].turn != 0.0).collect();
+        assert!(cars.len() >= 10 && planes.len() >= 5, "seed {seed}: {} cars, {} planes", cars.len(), planes.len());
+        // The road is free at the start.
+        for i in s.items.iter().filter(|i| i.turn == 0.0 && i.cls < 7) {
+            assert!((i.x.hypot(i.z) - 41.5).abs() > 4.0, "seed {seed}: class {} on the road", i.cls);
+        }
+        let before: Vec<(f32, f32)> = s.items.iter().map(|i| (i.x, i.z)).collect();
+        for _ in 0..60 * 40 {
+            s.step(&[[0.0, 0.0]]);
+            s.events.clear();
+        }
+        for &c in &cars {
+            let it = &s.items[c];
+            let d = it.x.hypot(it.z);
+            assert!((d - 41.5).abs() < 4.5, "seed {seed}: a car left the road ({d:.1})");
+            assert!((it.x - before[c].0).hypot(it.z - before[c].1) > 1.0, "seed {seed}: a car is stuck");
+            // It looks where it goes.
+            let (vx, vz) = (-it.z * it.turn, it.x * it.turn);
+            assert!((it.yaw.sin() * vx + it.yaw.cos() * vz) / vx.hypot(vz) > 0.8, "seed {seed}: a car drives sideways");
+        }
+        for (k, &a) in planes.iter().enumerate() {
+            let p = &s.items[a];
+            assert!(p.x.hypot(p.z) > 100.0 && p.x.hypot(p.z) < 185.0);
+            for &b in &planes[k + 1..] {
+                assert!((p.x - s.items[b].x).hypot(p.z - s.items[b].z) > 8.0, "seed {seed}: two planes in one place");
+            }
+        }
+        // And the whole flight still works.
+        Robot::new(seed, 1.0).play(&mut s, 900.0);
+        assert_eq!(s.phase, Phase::End, "seed {seed}: level {}", s.level);
+    }
+}
+
+#[test]
+fn a_wish_of_the_island_is_forgotten_in_the_sky() {
+    let mut seen = 0;
+    for seed in 0..40 {
+        let mut s = sim(seed, Band::Big, 1);
+        // Straight to the giant, with a wish still open.
+        let mut r = Robot::new(seed, 0.6);
+        for _ in 0..60 * 1200 {
+            let d = r.steer(&s);
+            s.step(&d);
+            if s.wish.is_some() && s.level < 7 && s.level >= 5 {
+                s.level = 7;
+            }
+            let sky = s.events.iter().any(|e| matches!(e, Event::Sky));
+            s.events.clear();
+            if sky {
+                assert!(s.wish.map_or(true, |w| s.kinds[w.kind as usize].cls > 7), "seed {seed}");
+                seen += 1;
+                break;
+            }
+        }
+    }
+    assert!(seen > 20, "{seen}");
 }
 
 #[test]
@@ -210,8 +290,7 @@ fn everybody_is_home_at_the_end_and_the_picture_holds_them_all() {
         t: 1.0,
         motion: 1.0,
         tiny: 0.0,
-        near: 2.0,
-        mini: 1.0,
+        steps: [0.12, 0.06, 0.03],
         cam: [0.0, 1.0, 0.0],
         margin: 1.0,
         floor: true,
@@ -219,9 +298,9 @@ fn everybody_is_home_at_the_end_and_the_picture_holds_them_all() {
         planes: all,
     };
     d.update(&mut s, &view);
-    let drawn = d.near_n.iter().sum::<u32>() + d.far_n.iter().sum::<u32>() + d.mini_n.iter().sum::<u32>();
-    assert_eq!(drawn as usize, s.items.len());
-    assert!(d.near.iter().chain(&d.far).chain(&d.blobs).all(|v| v.is_finite()));
+    assert_eq!(d.counts.iter().sum::<u32>() as usize, s.items.len());
+    assert!(d.counts.chunks(s.kinds.len()).all(|l| l.iter().sum::<u32>() > 0), "every level of detail is used");
+    assert!(d.matrices.iter().all(|v| v.is_finite()));
     // Landing is reported once.
     assert!(!d.landings.is_empty());
     d.update(&mut s, &view);

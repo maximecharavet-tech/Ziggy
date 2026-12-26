@@ -9,6 +9,7 @@
  * garbage collector never makes the saucer stutter.
  */
 import type { ItemType, ZouipWorld } from './catalog';
+import type { LevelsOfDetail } from './models';
 import { makeQuestion, type Band, type Question } from './questions';
 
 type Glue = typeof import('./wasm/zouip_core.js');
@@ -122,15 +123,25 @@ export interface ZouipOptions {
   /** Shadow width of a one-unit-tall one, by index in `world.items`. */
   foot?: readonly number[];
 }
+/** How far a lighter model may be from the real one, in heights of the model: level 0 looks the same, the others are for small ones. */
+export const DETAIL = [0.0015, 0.0055, 0.015, 0.04] as const;
+export const LEVELS = DETAIL.length;
+
+/** Lighter versions of a model, made by the engine (`mesh.rs`). Call `free()` once the levels are read. */
+export function lighten(soup: Float32Array): LevelsOfDetail & { free(): void } {
+  if (!glue) throw new Error('zouip: call loadZouipEngine() first');
+  return new glue.Lods(soup, new Float32Array(DETAIL));
+}
+
 /** One picture: what `ZouipSim.draw` needs. */
 export interface ZouipView {
   t: number;
   motion: number;
-  /** Things smaller than this are not drawn. `near`, `mini`: how big one must look (size ÷ distance) for its full or simple model. */
+  /** Things smaller than this are not drawn. */
   tiny: number;
   cam: { x: number; y: number; z: number };
-  near: number;
-  mini: number;
+  /** A thing that looks smaller than `steps[i]` (size ÷ distance) is drawn with level i + 1 of its models. */
+  steps: readonly [number, number, number];
   margin: number;
   /** Something under the sky catches shadows too (the sea). */
   floor?: boolean;
@@ -148,14 +159,13 @@ export class ZouipSim {
   question: Question | null = null;
   readonly saucers: Saucer[];
   readonly count: number;
-  /** Matrices (16 numbers each) over the wasm memory; `first[k]`…`first[k + 1]` belong to kind k. */
-  near!: Float32Array;
-  far!: Float32Array;
-  mini!: Float32Array;
-  blobs!: Float32Array;
-  nearN!: Uint32Array;
-  farN!: Uint32Array;
-  miniN!: Uint32Array;
+  /**
+   * All the matrices (16 numbers each), straight from the wasm memory: `count` places for level 0, as many for
+   * each other level, then the shadows. In each part, `first[k]`…`first[k + 1]` belong to kind k.
+   */
+  matrices!: Float32Array;
+  /** How many matrices are used: kinds of level 0, then level 1… */
+  counts!: Uint32Array;
   /** Changes each time the views are made again: whoever keeps one must take the new one. */
   version = 0;
   readonly first: number[];
@@ -168,7 +178,7 @@ export class ZouipSim {
 
   constructor(readonly world: ZouipWorld, private opts: ZouipOptions) {
     if (!glue) throw new Error('zouip: call loadZouipEngine() first');
-    const kinds = new Float32Array(world.items.flatMap((t, i) => [t.cls, t.float ?? 0, opts.foot?.[i] ?? 0.9, t.alive ? 1 : 0, t.golden ? 1 : 0]));
+    const kinds = new Float32Array(world.items.flatMap((t, i) => [t.cls, t.float ?? 0, opts.foot?.[i] ?? 0.9, t.alive ? 1 : 0, t.golden ? 1 : 0, t.turn ?? 0, t.road ?? 0]));
     this.raw = new glue.Zouip(kinds, opts.seed >>> 0, BAND[opts.band], opts.level, opts.players);
     this.count = this.raw.item_count();
     this.first = Array.from({ length: world.items.length + 1 }, (_, k) => this.raw.first(k));
@@ -178,8 +188,8 @@ export class ZouipSim {
     this.read();
   }
 
-  /** The views over the wasm memory, made again if it ever grows (`version` tells). */
-  private refresh() {
+  /** The views over the wasm memory, made again if it ever grows (`version` tells): another model or flight may have asked for room. */
+  refresh() {
     const b = memory!.buffer;
     if (b === this.buffer) return;
     this.buffer = b;
@@ -190,13 +200,8 @@ export class ZouipSim {
     this.s = f(r.state_ptr(), 288);
     this.ev = f(r.events_ptr(), 5 * 512);
     this.land = f(r.landings_ptr(), 64 * 3);
-    this.near = f(r.near_ptr(), this.count * 16);
-    this.far = f(r.far_ptr(), this.count * 16);
-    this.mini = f(r.mini_ptr(), this.count * 16);
-    this.miniN = new Uint32Array(b, r.mini_n_ptr(), this.world.items.length);
-    this.blobs = f(r.blobs_ptr(), this.count * 16);
-    this.nearN = new Uint32Array(b, r.near_n_ptr(), this.world.items.length);
-    this.farN = new Uint32Array(b, r.far_n_ptr(), this.world.items.length);
+    this.matrices = f(r.matrices_ptr(), (LEVELS + 1) * this.count * 16);
+    this.counts = new Uint32Array(b, r.counts_ptr(), LEVELS * this.world.items.length);
   }
 
   private read() {
@@ -268,6 +273,10 @@ export class ZouipSim {
   /** Falling stars: numbers over the memory (x, z, height in beam radii, visible), `starN` of them. */
   get starN(): number {
     return this.s[96];
+  }
+  /** Stars caught in this shower. */
+  get starCount(): number {
+    return this.s[91];
   }
   star(i: number, out: { x: number; z: number; y: number; seen: boolean }) {
     const o = 97 + i * 4;
@@ -386,13 +395,13 @@ export class ZouipSim {
     return out;
   }
 
-  /** Fills `near`, `far`, `blobs` with what the view shows. Returns the number of shadows. */
+  /** Fills `matrices` and `counts` with what the view shows. Returns the number of shadows. */
   draw(v: ZouipView): number {
+    this.refresh(); // never write in a memory that has moved
     const io = this.io;
     io[0] = v.t;
     io[1] = v.motion;
     io[2] = v.tiny;
-    io[3] = v.near;
     io[4] = v.margin;
     for (let i = 0; i < 2; i++) {
       const s = v.ships[i] ?? v.ships[0];
@@ -401,7 +410,7 @@ export class ZouipSim {
       io[7 + i * 3] = s.hatch;
     }
     io[11] = v.floor ? 1 : 0;
-    io[12] = v.mini;
+    for (let i = 0; i < 3; i++) io[40 + i] = v.steps[i];
     io[13] = v.cam.x;
     io[14] = v.cam.y;
     io[15] = v.cam.z;

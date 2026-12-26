@@ -38,7 +38,7 @@ const RING: [(f32, f32); 11] = [
     (292.0, 292.0),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Kind {
     /// Size class 1…10 (7 and 10 are the giants).
     pub cls: u8,
@@ -48,6 +48,10 @@ pub struct Kind {
     pub foot: f32,
     pub alive: bool,
     pub golden: bool,
+    /// Travels around the island: turn per second (radians, + or −), 0 = stays.
+    pub turn: f32,
+    /// Drives on a round road of this radius (0 = no road).
+    pub road: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,18 +97,32 @@ pub struct Item {
     pub order: i32,
     /// Its own rhythm.
     pub phase: f32,
+    /// Turn per second around the island, 0 = stays around its home.
+    pub turn: f32,
     pub landed: bool,
 }
 
+/// Vehicles on the round road, both lanes together.
+const TRAFFIC: usize = 14;
+/// Half width of a lane, and of the strip kept free for the traffic.
+const LANE: f32 = 1.75;
+const VERGE: f32 = 4.4;
+
 struct Filler {
     items: Vec<Item>,
+    /// Radius of the round road, or 0.
+    road: f32,
 }
 
 impl Filler {
     fn free(&self, x: f32, z: f32, size: f32) -> bool {
         let d = (x * x + z * z).sqrt();
         let edge = if size > 18.0 { 300.0 } else { WORLD_RADIUS };
+        let street = self.road > 0.0 && size <= 18.0;
         d < edge - size * 0.4
+            // Nothing is parked on the round road, and no house stands on the avenues.
+            && !(street && (d - self.road).abs() < VERGE + size * 0.3)
+            && !(street && size > 4.0 && x.abs().min(z.abs()) < 3.5 + size * 0.42)
             && self.items.iter().all(|o| ((o.hx - x).powi(2) + (o.hz - z).powi(2)).sqrt() > (o.size + size) * 0.46)
     }
 
@@ -140,15 +158,44 @@ impl Filler {
             pull: 0.0,
             order: -1,
             phase: r.unit() * TAU,
+            // Cars only leave from the road: the others are parked.
+            turn: if kinds[k].road > 0.0 { 0.0 } else { kinds[k].turn },
             landed: false,
         });
         true
     }
 }
 
+impl Filler {
+    /// Cars and buses, evenly spread on the two lanes of the round road: one way inside, the other way outside.
+    fn traffic(&mut self, kinds: &[Kind], drivers: &[usize], r: &mut Rng) -> i32 {
+        let (road, half) = (self.road, TRAFFIC / 2);
+        self.road = 0.0; // here, on the road is the right place
+        let mut n = 0;
+        for i in 0..TRAFFIC {
+            let k = drivers[r.below(drivers.len())];
+            let way = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let a = ((i / 2) as f32 + r.range(-0.18, 0.18)) / half as f32 * TAU + way * 0.4;
+            let d = road + way * LANE;
+            if self.put(kinds, k, a.cos() * d, a.sin() * d, r) {
+                let Some(it) = self.items.last_mut() else { continue };
+                it.turn = kinds[k].turn.abs() * way;
+                // The nose of the car is on its +z side.
+                it.yaw = (-a.sin() * way).atan2(a.cos() * way);
+                it.yaw_to = it.yaw;
+                n += 1;
+            }
+        }
+        self.road = road;
+        n
+    }
+}
+
 /// Fill an island: small things around the start, often in rows and rings that are fun to sweep, big ones further out.
 pub fn populate(kinds: &[Kind], r: &mut Rng) -> Vec<Item> {
-    let mut f = Filler { items: Vec::with_capacity(COUNT.iter().sum::<usize>() + 16) };
+    let road = kinds.iter().map(|k| k.road).fold(0.0, f32::max);
+    let mut f = Filler { items: Vec::with_capacity(COUNT.iter().sum::<usize>() + 16), road };
+    let drivers: Vec<usize> = (0..kinds.len()).filter(|&k| kinds[k].road > 0.0).collect();
     // Biggest first: the small ones fill the gaps.
     for cls in (1..=SKY_GIANT).rev() {
         let types: Vec<usize> = (0..kinds.len()).filter(|&k| kinds[k].cls == cls && !kinds[k].golden).collect();
@@ -156,6 +203,9 @@ pub fn populate(kinds: &[Kind], r: &mut Rng) -> Vec<Item> {
             continue;
         }
         let mut left = COUNT[cls as usize] as i32;
+        if drivers.first().is_some_and(|&k| kinds[k].cls == cls) {
+            left -= f.traffic(kinds, &drivers, r);
+        }
         let (a, b) = RING[cls as usize];
         let mut guard = 0;
         while left > 0 && guard < 6000 {

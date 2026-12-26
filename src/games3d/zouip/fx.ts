@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { ZouipWorld } from './catalog';
+import { rng } from '../kit/rng';
+import type { WorldId, ZouipWorld } from './catalog';
+import { LEVELS, lighten } from './engine';
+import { GLSL_GROUND_NORMAL, GLSL_GROUND_PARS, GLSL_TEX_NOISE, NOISE_SIZE, dataTexture, glslGround, noiseBytes } from './ground';
+import type { CrowdFx, CrowdKind } from './look';
+import { levelGeometry, soupOf } from './models';
 
 /**
  * The look and the effects of Ziggy Zouip!, all written here (no texture to
@@ -12,6 +17,8 @@ import type { ZouipWorld } from './catalog';
 /** Values shared by every material of a flight; the scene updates them once per frame. */
 export const makeShared = (world: ZouipWorld) => ({
   uTime: { value: 0 },
+  /** Random bytes: one read gives four smooth noises (`zTex`), much cheaper than working them out. */
+  uNoise: { value: dataTexture(noiseBytes(rng(5)), NOISE_SIZE, true) as THREE.Texture },
   /** Light of the beams on the ground and on things: x, z, radius, strength. */
   uBeam: { value: [new THREE.Vector4(0, 0, 1, 0), new THREE.Vector4(0, 0, 1, 0)] },
   uBeamColor: { value: new THREE.Color('#ffffff') },
@@ -32,6 +39,15 @@ float zNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 *
   return mix(mix(zHash(i), zHash(i + vec2(1, 0)), f.x), mix(zHash(i + vec2(0, 1)), zHash(i + vec2(1, 1)), f.x), f.y); }
 `;
 
+/** The painted ground of an island (`ground.ts`). */
+export interface GroundPaint {
+  world: WorldId;
+  map: THREE.Texture;
+  colors: THREE.Color[];
+  /** With grain, grass strokes, pebbles, tiles and sparkles. */
+  rich: boolean;
+}
+
 export interface ToyOptions {
   shared: Shared;
   /** Physically based with reflections (capable devices), or the light version. */
@@ -40,8 +56,9 @@ export interface ToyOptions {
   metalness?: number;
   /** Clear varnish (the saucer). */
   varnish?: boolean;
-  /** Painted, mottled ground. */
-  ground?: boolean;
+  ground?: GroundPaint;
+  /** Mottled paint, for what lies flat on the ground (roads, towels). */
+  grain?: boolean;
   /** Sways in the wind (grass). */
   wind?: boolean;
   /** Loses light at night (the clouds). */
@@ -51,6 +68,9 @@ export interface ToyOptions {
   extra?: THREE.MeshStandardMaterialParameters;
 }
 
+/** Shadows of the clouds that drift over the world, 0–1. */
+const CLOUD = (p: string) => `smoothstep(0.46, 0.72, zTex(${p} * 0.045 + uTime * vec2(0.035, 0.02)).x * 0.7 + zTex(${p} * 0.12 + uTime * vec2(0.05, 0.03)).y * 0.3)`;
+
 /** Smooth, slightly glossy "vinyl toy" with a soft rim of light. Colours come from the vertices. */
 export function toyMaterial(o: ToyOptions): THREE.Material {
   const base = { vertexColors: true, ...o.extra };
@@ -59,10 +79,12 @@ export function toyMaterial(o: ToyOptions): THREE.Material {
       ? new THREE.MeshPhysicalMaterial({ ...base, roughness: o.roughness ?? 0.35, metalness: o.metalness ?? 0, clearcoat: 1, clearcoatRoughness: 0.12 })
       : new THREE.MeshStandardMaterial({ ...base, roughness: o.roughness ?? 0.48, metalness: o.metalness ?? 0 })
     : new THREE.MeshLambertMaterial(base as THREE.MeshLambertMaterialParameters);
+  // Wide flat things need the shade of the clouds at each pixel; a toy is small: once per corner is enough.
+  const wide = Boolean(o.ground || o.grain);
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, o.shared);
+    Object.assign(s.uniforms, o.shared, o.ground ? { uGround: { value: o.ground.map }, uG: { value: o.ground.colors } } : {});
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vZw; uniform float uTime; ${o.lit ? 'attribute float aLit; varying float vLit;' : ''}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vZw; uniform float uTime; ${wide ? '' : `uniform sampler2D uNoise; varying float vCl; ${GLSL_TEX_NOISE}`} ${o.lit ? 'attribute float aLit; varying float vLit;' : ''}`)
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
@@ -76,33 +98,80 @@ export function toyMaterial(o: ToyOptions): THREE.Material {
         #ifdef USE_INSTANCING
         zw = instanceMatrix * zw;
         #endif
-        vZw = (modelMatrix * zw).xyz;`
+        vZw = (modelMatrix * zw).xyz;
+        ${wide ? '' : `vCl = ${CLOUD('vZw.xz')};`}`
       );
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vZw; uniform float uTime; uniform vec4 uBeam[2]; uniform vec3 uBeamColor; uniform vec3 uRim; uniform float uCloud; uniform float uNight; uniform float uGold; ${o.lit ? 'varying float vLit;' : ''}\n${NOISE}`)
+      .replace(
+        '#include <common>',
+        `#include <common>\nvarying vec3 vZw; uniform float uTime; uniform vec4 uBeam[2]; uniform vec3 uBeamColor; uniform vec3 uRim; uniform float uCloud; uniform float uNight; uniform float uGold; ${wide ? `uniform sampler2D uNoise; ${GLSL_TEX_NOISE}` : 'varying float vCl;'} ${o.ground ? GLSL_GROUND_PARS : ''} ${o.lit ? 'varying float vLit;' : ''}`
+      )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        ${o.ground ? 'float zn = zNoise(vZw.xz * 0.45) * 0.6 + zNoise(vZw.xz * 2.3) * 0.4; diffuseColor.rgb *= 0.88 + 0.22 * zn;' : ''}`
+        ${o.grain ? 'diffuseColor.rgb *= 0.88 + 0.13 * zTex(vZw.xz * 0.45).x + 0.09 * zTex(vZw.xz * 2.3).y;' : ''}
+        ${o.ground ? glslGround(o.ground.world, o.ground.rich) : ''}`
       )
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${o.ground ? GLSL_GROUND_NORMAL : ''}`)
       .replace(
         '#include <opaque_fragment>',
-        `float zc = zNoise(vZw.xz * 0.045 + uTime * vec2(0.035, 0.02)) * 0.7 + zNoise(vZw.xz * 0.12 + uTime * vec2(0.05, 0.03)) * 0.3;
-        outgoingLight *= 1.0 - uCloud * (1.0 - 0.7 * uNight) * smoothstep(0.46, 0.72, zc);
+        `float zc = ${wide ? CLOUD('vZw.xz') : 'vCl'};
+        outgoingLight *= 1.0 - uCloud * (1.0 - 0.7 * uNight) * zc;
         ${o.dim ? 'outgoingLight *= mix(vec3(1.0), vec3(0.42, 0.46, 0.66), uNight);' : ''}
         ${o.lit ? 'outgoingLight = mix(outgoingLight, mix(diffuseColor.rgb, vec3(1.0, 0.8, 0.4), 0.55) * 1.7, vLit * uNight * 0.92);' : ''}
-        ${o.ground ? '' : 'float zr = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 2.6); outgoingLight += mix(mix(uRim, vec3(0.75, 0.42, 0.18), uGold * 0.8), vec3(0.2, 0.32, 0.72), uNight) * zr * (0.35 + diffuseColor.rgb);'}
+        ${wide ? '' : 'float zr = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 2.6); outgoingLight += mix(mix(uRim, vec3(0.75, 0.42, 0.18), uGold * 0.8), vec3(0.2, 0.32, 0.72), uNight) * zr * (0.35 + diffuseColor.rgb);'}
         for (int i = 0; i < 2; i++) {
           float zd = distance(vZw.xz, uBeam[i].xy) / uBeam[i].z;
           outgoingLight += diffuseColor.rgb * uBeamColor * uBeam[i].w * (1.0 - smoothstep(0.7, 1.12, zd)) * (0.42 + 0.75 * uNight);
           // At night the light spills around.
           outgoingLight += diffuseColor.rgb * uBeamColor * uBeam[i].w * uNight * 0.35 / (1.0 + zd * zd * 0.55);
         }
+        ${o.ground ? 'outgoingLight += gGlow;' : ''}
         #include <opaque_fragment>`
       );
   };
-  m.customProgramCacheKey = () => `zouip-${o.lit ? 'l' : ''}${o.dim ? 'd' : ''}${o.ground ? 'g' : ''}${o.wind ? 'w' : ''}${o.varnish ? 'v' : ''}`;
+  m.customProgramCacheKey = () => `zouip-${o.lit ? 'l' : ''}${o.dim ? 'd' : ''}${o.grain ? 'g' : ''}${o.wind ? 'w' : ''}${o.varnish ? 'v' : ''}${o.ground ? o.ground.world + (o.ground.rich ? '+' : '') : ''}`;
   return m;
+}
+
+/** WebGL: one InstancedMesh per kind and level of detail, each reading its part of the engine's memory. */
+export function makeCrowd(kinds: CrowdKind[], places: number, matrices: Float32Array, mats: { toy: THREE.Material; gold: THREE.Material; blob: THREE.Material }, shadows: boolean): CrowdFx {
+  const parts: { m: THREE.InstancedMesh; at: number; count: number }[] = [];
+  const add = (g: THREE.BufferGeometry, mat: THREE.Material, at: number, n: number, count: number) => {
+    const m = new THREE.InstancedMesh(g, mat, 0);
+    m.instanceMatrix = new THREE.InstancedBufferAttribute(matrices.subarray(at * 16, (at + n) * 16), 16).setUsage(THREE.DynamicDrawUsage);
+    m.frustumCulled = false;
+    parts.push({ m, at, count });
+    return m;
+  };
+  kinds.forEach((k, i) =>
+    k.levels.forEach((g, level) => {
+      add(g, k.golden ? mats.gold : mats.toy, level * places + k.first, k.places, level * kinds.length + i).castShadow = shadows && level < LEVELS - 1;
+    })
+  );
+  const blobs = add(new THREE.CircleGeometry(0.5, 18).rotateX(-Math.PI / 2), mats.blob, LEVELS * places, places, -1);
+  blobs.renderOrder = 1;
+  return {
+    objects: parts.map((p) => p.m),
+    update(counts, blobN) {
+      for (const { m, count } of parts) {
+        const n = count < 0 ? blobN : counts[count];
+        m.count = n;
+        m.visible = n > 0;
+        if (!n) continue;
+        // Only what is used travels to the graphics chip.
+        m.instanceMatrix.clearUpdateRanges();
+        m.instanceMatrix.addUpdateRange(0, n * 16);
+        m.instanceMatrix.needsUpdate = true;
+      }
+    },
+    bind(from) {
+      for (const { m, at } of parts) (m.instanceMatrix as { array: THREE.TypedArray }).array = from.subarray(at * 16, at * 16 + m.instanceMatrix.array.length);
+    },
+    dispose() {
+      for (const { m } of parts) m.dispose();
+    },
+  };
 }
 
 /** A small studio made of the world's own colours: what shines on the toys. */
@@ -187,8 +256,20 @@ export function makeSky(world: ZouipWorld, shared: Shared): THREE.Mesh {
   return m;
 }
 
+/** The same model with fewer corners and triangles: `level` as in `DETAIL`. */
+export function slim(g: THREE.BufferGeometry, level: number): THREE.BufferGeometry {
+  const soup = g.index ? g.toNonIndexed() : g;
+  if (!soup.getAttribute('aLit')) soup.setAttribute('aLit', new THREE.BufferAttribute(new Float32Array(soup.getAttribute('position').count), 1));
+  const l = lighten(soupOf(soup));
+  const out = levelGeometry(l, level);
+  l.free();
+  soup.dispose();
+  g.dispose();
+  return out;
+}
+
 /** One puffy cloud. */
-export function cloudGeometry(): THREE.BufferGeometry {
+export function cloudGeometry(level: number): THREE.BufferGeometry {
   const blobs = [[0, 0, 0, 1], [0.95, -0.08, 0.1, 0.72], [-0.95, -0.1, 0.05, 0.76], [0.45, 0.42, 0, 0.7], [-0.4, 0.36, -0.1, 0.66], [1.6, -0.24, 0, 0.45], [-1.6, -0.25, 0.1, 0.48], [0.2, -0.05, 0.6, 0.6]].map(([x, y, z, s]) =>
     new THREE.SphereGeometry(s, 14, 10).scale(1, 0.82, 1).translate(x, y, z)
   );
@@ -196,14 +277,30 @@ export function cloudGeometry(): THREE.BufferGeometry {
   blobs.forEach((g) => g.dispose());
   geo.deleteAttribute('uv');
   geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));
-  return geo;
+  return slim(geo, level);
 }
 
-/** A sea of clouds under and around the island, wide enough for the flight in the sky. */
-export function placeClouds(mesh: THREE.InstancedMesh, radius: number, r: () => number): THREE.Group {
-  const count = mesh.count;
+/** Many copies of a model, in groups of neighbours: the groups out of sight are not drawn at all. */
+export function scatter(g: THREE.BufferGeometry, mat: THREE.Material, places: THREE.Matrix4[], group: (at: THREE.Vector3) => number | string): THREE.InstancedMesh[] {
+  const sets = new Map<number | string, THREE.Matrix4[]>();
+  const at = new THREE.Vector3();
+  for (const m of places) {
+    const k = group(at.setFromMatrixPosition(m));
+    if (!sets.has(k)) sets.set(k, []);
+    sets.get(k)!.push(m);
+  }
+  return [...sets.values()].map((list) => {
+    const mesh = new THREE.InstancedMesh(g, mat, list.length);
+    list.forEach((m, i) => mesh.setMatrixAt(i, m));
+    mesh.computeBoundingSphere();
+    return mesh;
+  });
+}
+
+/** A sea of clouds under and around the island, wide enough for the flight in the sky. `slices`: groups of neighbours. */
+export function placeClouds(g: THREE.BufferGeometry, mat: THREE.Material, count: number, radius: number, r: () => number, slices: number): THREE.Group {
   const o = new THREE.Object3D();
-  for (let i = 0; i < count; i++) {
+  const places = Array.from({ length: count }, (_, i) => {
     // One third close to the shore, the others as far as the horizon.
     const far = i % 3 > 0;
     const a = i * 2.39996 + r() * 0.4;
@@ -213,12 +310,11 @@ export function placeClouds(mesh: THREE.InstancedMesh, radius: number, r: () => 
     o.rotation.y = r() * 6;
     o.scale.set(s * (1 + r() * 0.5), s * 0.7, s);
     o.updateMatrix();
-    mesh.setMatrixAt(i, o.matrix);
-  }
-  mesh.frustumCulled = false;
-  const g = new THREE.Group();
-  g.add(mesh);
-  return g;
+    return o.matrix.clone();
+  });
+  const group = new THREE.Group();
+  group.add(...scatter(g, mat, places, (p) => Math.floor(((Math.atan2(p.z, p.x) + Math.PI) / (Math.PI * 2)) * slices * 0.9999)));
+  return group;
 }
 
 /** Water falling from the edge of the island into the clouds: x, z on the edge, width. */
@@ -250,6 +346,7 @@ export function makeFalls(falls: Fall[], radius: number, shared: Shared): THREE.
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       uniforms: { uTime: shared.uTime, uNight: shared.uNight },
       vertexShader: 'varying vec2 vU; void main() { vU = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
       fragmentShader: `uniform float uTime; uniform float uNight; varying vec2 vU; ${NOISE}
@@ -266,22 +363,13 @@ export function makeFalls(falls: Fall[], radius: number, shared: Shared): THREE.
   return m;
 }
 
-/** One bird seen from far away: two wings that flap (`aWing` = −1 … 1 along the wings). */
-export function birdGeometry(): THREE.BufferGeometry {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.5, 0, 0, -0.35, 0.55, 0, -0.05, 1.15, 0, -0.45, 0, 0, 0.5, 0, 0, -0.35, -0.55, 0, -0.05, -1.15, 0, -0.45], 3));
-  g.setIndex([0, 2, 1, 2, 3, 1, 4, 5, 6, 6, 5, 7]);
-  g.computeVertexNormals();
-  return g;
-}
-
 /** Puffy 3D clouds (one draw call). */
 export function makeClouds(world: ZouipWorld, radius: number, count: number, r: () => number, shared: Shared): THREE.Group {
   const night = world.id === 'espace';
   const mat = toyMaterial({ shared: { ...shared, uCloud: { value: 0 } }, shiny: false, dim: !night, extra: { color: night ? '#7a55d8' : '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.32, fog: false } });
   // They glow with the colour of the sky, whatever the hour.
   (mat as THREE.MeshLambertMaterial).emissive = shared.uSkyB.value;
-  return placeClouds(new THREE.InstancedMesh(cloudGeometry(), mat, count), radius, r);
+  return placeClouds(cloudGeometry(count > 60 ? 1 : 2), mat, count, radius, r, 10);
 }
 
 export interface Pond {
@@ -511,6 +599,7 @@ export function makeBeam(color: string, shared: Shared, motes: number) {
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       vertexShader: 'varying vec2 vU; varying float vF; void main() { vU = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vec3 n = normalize(normalMatrix * normal); vF = abs(dot(n, normalize(-mv.xyz))); gl_Position = projectionMatrix * mv; }',
       fragmentShader: `uniform float uTime; uniform float uPower; uniform float uMega; uniform vec3 uColor; varying vec2 vU; varying float vF; ${rainbow}
         void main() {

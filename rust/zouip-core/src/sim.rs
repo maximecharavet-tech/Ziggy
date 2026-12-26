@@ -468,6 +468,17 @@ impl Sim {
                 let turn = (it.yaw_to - it.yaw + TAU * 1.5).rem_euclid(TAU) - TAU / 2.0;
                 it.yaw += turn * (1.0 - (-DT * 5.0).exp());
             }
+            if it.turn != 0.0 && it.pull <= 0.0 {
+                // It travels around the island (and its home with it), and comes back to its lane after a bump.
+                let (s, c) = (it.turn * DT).sin_cos();
+                (it.hx, it.hz) = (it.hx * c - it.hz * s, it.hx * s + it.hz * c);
+                (it.x, it.z) = (it.x * c - it.z * s, it.x * s + it.z * c);
+                it.x += (it.hx - it.x) * DT * 0.8;
+                it.z += (it.hz - it.z) * DT * 0.8;
+                it.yaw_to = (-it.z * it.turn).atan2(it.x * it.turn);
+                let turn = (it.yaw_to - it.yaw + TAU * 1.5).rem_euclid(TAU) - TAU / 2.0;
+                it.yaw += turn * (1.0 - (-DT * 5.0).exp());
+            }
             if kind.golden && it.cls <= power && self.golden_breath > 0.0 {
                 // Tag! It runs away, laughing, until it is out of breath.
                 let s = self.saucers[0];
@@ -488,7 +499,7 @@ impl Sim {
             let f = (-DT * 5.0).exp();
             it.vx *= f;
             it.vz *= f;
-            let moving = it.vx.abs() + it.vz.abs() > 0.02 || it.pull > 0.0;
+            let moving = it.vx.abs() + it.vz.abs() > 0.02 || it.pull > 0.0 || it.turn != 0.0;
             if !moving {
                 continue;
             }
@@ -673,6 +684,10 @@ impl Sim {
             }
             self.energy = 1.0;
             self.wish_at = self.time + 6.0;
+            // Ziggy forgets a wish for something of the island: up here he will want something else.
+            if self.wish.is_some_and(|w| self.kinds[w.kind as usize].cls < ISLAND_GIANT) {
+                self.wish = None;
+            }
             self.events.push(Event::Grow { level: self.level });
             self.sky_at = self.time;
             self.events.push(Event::Sky);

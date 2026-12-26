@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { weakChip } from '@/lib/device-power';
 
 /**
  * The "PS2" look: low-poly flat-shaded models, painted vertex colours, soft
@@ -26,7 +27,10 @@ export function createRenderer(canvas: HTMLCanvasElement, opts: { lowPower: bool
  */
 export function studioEnvironment(renderer: THREE.WebGLRenderer, target: THREE.Object3D, intensity = 0.5): () => void {
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const room = new RoomEnvironment();
+  const target3d = pmrem.fromScene(room, 0.04);
+  const env = target3d.texture;
+  room.dispose();
   target.traverse((o) => {
     const mats = (o as THREE.Mesh).material;
     for (const m of Array.isArray(mats) ? mats : mats ? [mats] : [])
@@ -36,7 +40,7 @@ export function studioEnvironment(renderer: THREE.WebGLRenderer, target: THREE.O
       }
   });
   return () => {
-    env.dispose();
+    target3d.dispose(); // the picture and its frame buffers (disposing the texture alone frees nothing)
     pmrem.dispose();
   };
 }
@@ -110,6 +114,7 @@ export function hillHeight(x: number, z: number): number {
 export function disposeTree(root: THREE.Object3D) {
   root.traverse((o) => {
     const m = o as THREE.Mesh;
+    if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose(); // its matrices
     m.geometry?.dispose?.();
     const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
     for (const x of mats) {
@@ -123,6 +128,5 @@ export function disposeTree(root: THREE.Object3D) {
 export function prefersLowPower(): boolean {
   if (typeof window === 'undefined') return false;
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  const cores = navigator.hardwareConcurrency ?? 4;
-  return Boolean(reduce) || cores <= 4;
+  return Boolean(reduce) || weakChip();
 }

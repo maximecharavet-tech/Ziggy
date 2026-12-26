@@ -25,12 +25,19 @@ export interface ItemType {
   float?: number;
   /** The hidden golden friend of a world. */
   golden?: boolean;
+  /** Travels around the island: turn per second, in radians (+ or −). */
+  turn?: number;
+  /** Drives on the round road of this radius. */
+  road?: number;
 }
 
 const it = (id: string, model: string, cls: SizeClass, emoji: string, fr: [string, string], en: [string, string], voice: Voice = 'pop', extra: Partial<ItemType> = {}): ItemType => ({
   id, model, cls, emoji, one: { fr: fr[0], en: en[0] }, many: { fr: fr[1], en: en[1] }, voice, ...extra,
 });
 const alive = { alive: true } as const;
+/** The round road of the town (`makeGroundDecor` paints it). */
+export const ROAD = 41.5;
+const drives = { turn: 0.115, road: ROAD } as const;
 
 export type WorldId = 'jardin' | 'ville' | 'plage' | 'neige' | 'espace';
 
@@ -80,8 +87,8 @@ export const WORLDS: ZouipWorld[] = [
       it('tracteur', 'tractor', 6, '🚜', ['tracteur', 'tracteurs'], ['tractor', 'tractors'], 'honk'),
       it('grange', 'barn', 6, '🏚️', ['grange', 'granges'], ['barn', 'barns'], 'boing'),
       it('moulin', 'mill', 7, '🌬️', ['grand moulin', 'grands moulins'], ['big windmill', 'big windmills'], 'roar'),
-      it('montgolfiere', 'balloon', 8, '🎈', ['montgolfière', 'montgolfières'], ['hot-air balloon', 'hot-air balloons'], 'boing', { float: 0.1 }),
-      it('nuage_mouton', 'sheepcloud', 8, '☁️', ['nuage-mouton', 'nuages-moutons'], ['sheep cloud', 'sheep clouds'], 'baa', { float: 0.15 }),
+      it('montgolfiere', 'balloon', 8, '🎈', ['montgolfière', 'montgolfières'], ['hot-air balloon', 'hot-air balloons'], 'boing', { float: 0.1, turn: 0.012 }),
+      it('nuage_mouton', 'sheepcloud', 8, '☁️', ['nuage-mouton', 'nuages-moutons'], ['sheep cloud', 'sheep clouds'], 'baa', { float: 0.15, turn: -0.018 }),
       it('ile_volante', 'islet', 9, '⛰️', ['île volante', 'îles volantes'], ['flying island', 'flying islands'], 'boing', { float: 0.05 }),
       it('arc_en_ciel', 'rainbow', 9, '🌈', ['arc-en-ciel', 'arcs-en-ciel'], ['rainbow', 'rainbows'], 'ding', { float: 0.05 }),
       it('chateau_nuages', 'skycastle', 10, '🏰', ['château des nuages', 'châteaux des nuages'], ['cloud castle', 'cloud castles'], 'roar', { float: 0.02 }),
@@ -111,13 +118,13 @@ export const WORLDS: ZouipWorld[] = [
       it('feu', 'trafficlight', 4, '🚦', ['feu tricolore', 'feux tricolores'], ['traffic light', 'traffic lights'], 'beep'),
       it('robot', 'p:robot', 4, '🤖', ['robot', 'robots'], ['robot', 'robots'], 'beep', alive),
       it('banc', 'bench', 4, '🪑', ['banc', 'bancs'], ['bench', 'benches'], 'boing'),
-      it('voiture', 'car', 5, '🚗', ['voiture', 'voitures'], ['car', 'cars'], 'honk'),
-      it('bus', 'p:bus', 5, '🚌', ['bus', 'bus'], ['bus', 'buses'], 'honk'),
+      it('voiture', 'car', 5, '🚗', ['voiture', 'voitures'], ['car', 'cars'], 'honk', drives),
+      it('bus', 'p:bus', 5, '🚌', ['bus', 'bus'], ['bus', 'buses'], 'honk', drives),
       it('maison', 'p:house', 6, '🏠', ['maison', 'maisons'], ['house', 'houses'], 'boing'),
       it('immeuble', 'building', 6, '🏢', ['immeuble', 'immeubles'], ['building', 'buildings'], 'boing'),
       it('tour', 'clocktower', 7, '🕰️', ['tour de l’horloge', 'tours de l’horloge'], ['clock tower', 'clock towers'], 'roar'),
-      it('avion', 'p:plane', 8, '✈️', ['avion', 'avions'], ['plane', 'planes'], 'honk', { float: 0.3 }),
-      it('helicoptere', 'helicopter', 8, '🚁', ['hélicoptère', 'hélicoptères'], ['helicopter', 'helicopters'], 'beep', { float: 0.2 }),
+      it('avion', 'p:plane', 8, '✈️', ['avion', 'avions'], ['plane', 'planes'], 'honk', { float: 0.3, turn: 0.05 }),
+      it('helicoptere', 'helicopter', 8, '🚁', ['hélicoptère', 'hélicoptères'], ['helicopter', 'helicopters'], 'beep', { float: 0.2, turn: -0.032 }),
       it('grande_roue', 'ferris', 9, '🎡', ['grande roue', 'grandes roues'], ['big wheel', 'big wheels'], 'ding', { float: 0.04 }),
       it('stade', 'stadium', 9, '🏟️', ['stade', 'stades'], ['stadium', 'stadiums'], 'honk', { float: 0.08 }),
       it('ville_volante', 'skytown', 10, '🏙️', ['ville volante', 'villes volantes'], ['flying city', 'flying cities'], 'roar', { float: 0.02 }),
@@ -151,7 +158,7 @@ export const WORLDS: ZouipWorld[] = [
       it('baleine', 'p:whale', 6, '🐋', ['baleine', 'baleines'], ['whale', 'whales'], 'roar', alive),
       it('phare', 'lighthouse', 6, '🗼', ['phare', 'phares'], ['lighthouse', 'lighthouses'], 'honk'),
       it('volcan', 'volcano', 7, '🌋', ['volcan', 'volcans'], ['volcano', 'volcanoes'], 'roar'),
-      it('paquebot', 'liner', 8, '🛳️', ['paquebot', 'paquebots'], ['ocean liner', 'ocean liners'], 'honk'),
+      it('paquebot', 'liner', 8, '🛳️', ['paquebot', 'paquebots'], ['ocean liner', 'ocean liners'], 'honk', { turn: 0.02 }),
       it('pieuvre', 'octopus', 8, '🐙', ['pieuvre géante', 'pieuvres géantes'], ['giant octopus', 'giant octopuses'], 'bubble', alive),
       it('ile_tresor', 'treasure', 9, '🏝️', ['île au trésor', 'îles au trésor'], ['treasure island', 'treasure islands'], 'ding'),
       it('recif', 'reef', 9, '🪸', ['récif de corail', 'récifs de corail'], ['coral reef', 'coral reefs'], 'bubble'),
@@ -186,8 +193,8 @@ export const WORLDS: ZouipWorld[] = [
       it('train', 'p:train', 6, '🚂', ['train', 'trains'], ['train', 'trains'], 'honk'),
       it('chalet', 'chalet', 6, '🏡', ['chalet', 'chalets'], ['chalet', 'chalets'], 'boing'),
       it('sapin_geant', 'bigtree', 7, '🎄', ['sapin géant', 'sapins géants'], ['giant tree', 'giant trees'], 'roar'),
-      it('traineau', 'sleigh', 8, '🎅', ['traîneau volant', 'traîneaux volants'], ['flying sleigh', 'flying sleighs'], 'ding', { float: 0.2 }),
-      it('nuage_neige', 'snowcloud', 8, '🌨️', ['nuage de neige', 'nuages de neige'], ['snow cloud', 'snow clouds'], 'pop', { float: 0.2 }),
+      it('traineau', 'sleigh', 8, '🎅', ['traîneau volant', 'traîneaux volants'], ['flying sleigh', 'flying sleighs'], 'ding', { float: 0.2, turn: 0.055 }),
+      it('nuage_neige', 'snowcloud', 8, '🌨️', ['nuage de neige', 'nuages de neige'], ['snow cloud', 'snow clouds'], 'pop', { float: 0.2, turn: -0.014 }),
       it('iceberg', 'iceberg', 9, '🧊', ['iceberg', 'icebergs'], ['iceberg', 'icebergs'], 'ding'),
       it('montagne', 'p:mountain', 9, '🏔️', ['montagne', 'montagnes'], ['mountain', 'mountains'], 'boing'),
       it('chateau_glace', 'icecastle', 10, '❄️', ['château de glace', 'châteaux de glace'], ['ice castle', 'ice castles'], 'roar', { float: 0.02 }),
@@ -220,8 +227,8 @@ export const WORLDS: ZouipWorld[] = [
       it('soleil', 'p:sun', 6, '☀️', ['petit soleil', 'petits soleils'], ['little sun', 'little suns'], 'ding', { float: 0.5 }),
       it('station', 'station', 6, '🛸', ['station spatiale', 'stations spatiales'], ['space station', 'space stations'], 'beep', { float: 0.4 }),
       it('lune_fromage', 'cheesemoon', 7, '🧀', ['lune en fromage', 'lunes en fromage'], ['cheese moon', 'cheese moons'], 'roar'),
-      it('comete', 'comet', 8, '💫', ['comète', 'comètes'], ['comet', 'comets'], 'ding', { float: 0.3 }),
-      it('vaisseau', 'mothership', 8, '👾', ['grand vaisseau', 'grands vaisseaux'], ['mother ship', 'mother ships'], 'beep', { float: 0.25 }),
+      it('comete', 'comet', 8, '💫', ['comète', 'comètes'], ['comet', 'comets'], 'ding', { float: 0.3, turn: 0.06 }),
+      it('vaisseau', 'mothership', 8, '👾', ['grand vaisseau', 'grands vaisseaux'], ['mother ship', 'mother ships'], 'beep', { float: 0.25, turn: -0.024 }),
       it('planete_donut', 'donutplanet', 9, '🍩', ['planète donut', 'planètes donut'], ['doughnut planet', 'doughnut planets'], 'boing', { float: 0.1 }),
       it('planete_bonbon', 'candyplanet', 9, '🍬', ['planète bonbon', 'planètes bonbon'], ['candy planet', 'candy planets'], 'bubble', { float: 0.1 }),
       it('galaxie', 'galaxy', 10, '🌌', ['galaxie', 'galaxies'], ['galaxy', 'galaxies'], 'roar', { float: 0.1 }),

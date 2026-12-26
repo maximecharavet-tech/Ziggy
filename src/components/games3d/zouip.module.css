@@ -1,0 +1,33 @@
+/* Ziggy Zouip!: the loading picture and the "slide your finger" hand. Transform and opacity only:
+   the compositor plays them, even while the page is busy building a world. */
+@keyframes hover {
+  0%, 100% { transform: translateY(0) rotate(-2.5deg); }
+  50% { transform: translateY(-12px) rotate(2.5deg); }
+}
+@keyframes lamp {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+@keyframes lift {
+  0% { transform: translate(var(--from), 0) rotate(0); opacity: 0; }
+  12% { opacity: 1; }
+  78% { opacity: 1; }
+  100% { transform: translate(0, -9rem) rotate(300deg) scale(0.25); opacity: 0; }
+}
+@keyframes slide {
+  0%, 100% { transform: translateX(-92px) rotate(-8deg); }
+  50% { transform: translateX(92px) rotate(8deg); }
+}
+@keyframes nudge {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.07); }
+}
+.hover { animation: hover 2.6s ease-in-out infinite; }
+.lamp { animation: lamp 0.8s ease-in-out infinite; }
+.lift { animation: lift 2.7s cubic-bezier(0.45, 0, 0.7, 1) infinite both; }
+.slide { animation: slide 2.4s ease-in-out infinite; }
+.nudge { animation: nudge 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .hover, .lamp, .slide, .nudge { animation: none; }
+  .lift { animation: none; opacity: 0; }
+}

@@ -1,14 +1,16 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_lods_free: (a: number, b: number) => void;
 export const __wbg_zouip_free: (a: number, b: number) => void;
+export const lods_index: (a: number, b: number, c: number) => void;
+export const lods_new: (a: number, b: number, c: number, d: number) => number;
+export const lods_verts: (a: number, b: number, c: number) => void;
 export const zouip_auto: (a: number, b: number) => void;
 export const zouip_blob_n: (a: number) => number;
-export const zouip_blobs_ptr: (a: number) => number;
+export const zouip_counts_ptr: (a: number) => number;
 export const zouip_draw: (a: number) => void;
 export const zouip_events_ptr: (a: number) => number;
-export const zouip_far_n_ptr: (a: number) => number;
-export const zouip_far_ptr: (a: number) => number;
 export const zouip_first: (a: number, b: number) => number;
 export const zouip_io_ptr: (a: number) => number;
 export const zouip_item: (a: number, b: number, c: number) => void;
@@ -16,10 +18,7 @@ export const zouip_item_count: (a: number) => number;
 export const zouip_jump: (a: number, b: number) => void;
 export const zouip_landing_n: (a: number) => number;
 export const zouip_landings_ptr: (a: number) => number;
-export const zouip_mini_n_ptr: (a: number) => number;
-export const zouip_mini_ptr: (a: number) => number;
-export const zouip_near_n_ptr: (a: number) => number;
-export const zouip_near_ptr: (a: number) => number;
+export const zouip_matrices_ptr: (a: number) => number;
 export const zouip_new: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
 export const zouip_robot: (a: number, b: number, c: number, d: number) => void;
 export const zouip_set_question: (a: number, b: number, c: number, d: number, e: number) => void;
