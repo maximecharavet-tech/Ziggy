@@ -95,6 +95,32 @@ interface Model {
   foot: number;
 }
 
+/** An arrow with round corners, lying on the ground and pointing to +z; `grow` makes it fatter all around. */
+function arrowShape(grow: number): THREE.BufferGeometry {
+  const right: [number, number][] = [[0.56, 0.02], [0.22, 0.02], [0.22, -0.62]];
+  const ring = [[0, 0.66] as [number, number], ...right, ...right.map(([x, y]) => [-x, y] as [number, number]).reverse()];
+  const n = ring.length;
+  // Every corner moves out along its two edges.
+  const fat = ring.map(([x, y], i) => {
+    const [ax, ay] = ring[(i + n - 1) % n];
+    const [bx, by] = ring[(i + 1) % n];
+    const [la, lb] = [Math.hypot(x - ax, y - ay), Math.hypot(bx - x, by - y)];
+    const [ux, uy, vx, vy] = [-(y - ay) / la, (x - ax) / la, -(by - y) / lb, (bx - x) / lb];
+    const k = grow / (1 + ux * vx + uy * vy);
+    return new THREE.Vector2(x + (ux + vx) * k, y + (uy + vy) * k);
+  });
+  const shape = new THREE.Shape();
+  fat.forEach((c, i) => {
+    const near = (to: THREE.Vector2) => c.clone().lerp(to, Math.min(0.45, (0.09 + grow * 0.6) / c.distanceTo(to)));
+    const [a, b] = [near(fat[(i + n - 1) % n]), near(fat[(i + 1) % n])];
+    if (i) shape.lineTo(a.x, a.y);
+    else shape.moveTo(a.x, a.y);
+    shape.quadraticCurveTo(c.x, c.y, b.x, b.y);
+  });
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape, 5).rotateX(Math.PI / 2);
+}
+
 /** Lets the page breathe (the loading picture keeps moving, a tap is heard). */
 const breathe = () =>
   new Promise<void>((done) => {
@@ -198,6 +224,9 @@ export class ZouipGame {
   private confetti: Confetti;
   private bubbles: ReturnType<ZouipGame['makeBubble']>[];
   private arrow: THREE.Group;
+  /** Where the arrow is around the saucer (an angle), and on which side it waits when the thing is straight ahead. */
+  private arrowAt = 0;
+  private arrowSide = 1;
   private clouds: THREE.Group | null = null;
 
   private keys = new Set<string>();
@@ -627,13 +656,24 @@ export class ZouipGame {
     this.wings = [wing(-1), wing(1)];
   }
 
+  /** The arrow that shows the way: a flat sticker with a thick outline, like the letters of "ZOUIP", drawn over everything. */
   private makeArrow(): THREE.Group {
     const g = new THREE.Group();
-    const m = new THREE.MeshBasicMaterial({ color: '#ffe14d', transparent: true, opacity: 0.95, depthTest: false });
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.7, 4).rotateX(Math.PI / 2), m);
-    tip.scale.y = 0.35;
-    tip.renderOrder = 6;
-    g.add(tip);
+    const spin = new THREE.Group();
+    const layers: [grow: number, color: string][] = [
+      [0.13, '#4a2a9c'],
+      [0.055, '#ffffff'],
+      [0, '#ffc81f'],
+    ];
+    layers.forEach(([grow, color], i) => {
+      const m = new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, fog: false });
+      const layer = new THREE.Mesh(arrowShape(grow), m);
+      layer.renderOrder = 6 + i;
+      spin.add(layer);
+    });
+    // Leaning towards the camera: a flat arrow would be squashed when the saucer is small and the camera low.
+    g.rotation.x = 0.6;
+    g.add(spin);
     g.visible = false;
     return g;
   }
@@ -1190,7 +1230,7 @@ export class ZouipGame {
     this.drawRings(dt, motion);
     this.drawStars(motion);
     this.drawBirds();
-    this.drawArrow(motion);
+    this.drawArrow(motion, dt);
     this.waves.update(dt);
     if (this.clouds) this.clouds.rotation.y += dt * 0.006 * motion;
     if (this.rainbow.visible) this.rainbow.scale.setScalar(Math.min(1, this.rainbow.scale.x + dt * 0.8));
@@ -1423,18 +1463,27 @@ export class ZouipGame {
   }
 
   /** A yellow arrow around the saucer, pointing to something to lift (when it is not on the screen centre). */
-  private drawArrow(motion: number) {
+  private drawArrow(motion: number, dt: number) {
     const h = this.sim.hint;
     const s = this.ships[0];
     const R = BEAM[this.sim.level];
     const d = h ? Math.hypot(h.x - s.x, h.z - s.z) : 0;
+    const seen = this.arrow.visible;
     this.arrow.visible = Boolean(h) && d > R * 1.3 && this.sim.phase === 'fly';
     if (!h || !this.arrow.visible) return;
     const a = Math.atan2(h.x - s.x, h.z - s.z);
-    const reach = R * (1.8 + 0.12 * Math.sin(this.t * 6) * motion);
-    this.arrow.position.set(s.x + Math.sin(a) * reach, 0.4, s.z + Math.cos(a) * reach);
-    this.arrow.rotation.y = a;
-    this.arrow.scale.setScalar(R * 0.75);
+    // Straight ahead, it would be in front of Ziggy: it waits beside the saucer (and does not jump from side to side).
+    if (Math.abs(a) < Math.PI - 0.3) this.arrowSide = a < 0 ? -1 : 1;
+    const at = Math.abs(a) > Math.PI - 1 ? this.arrowSide * (Math.PI - 1) : a;
+    const way = ((at - this.arrowAt + Math.PI * 5) % (Math.PI * 2)) - Math.PI;
+    this.arrowAt += way * (seen ? 1 - Math.exp(-dt * 10) : 1);
+    // It hops towards the thing.
+    const hop = Math.abs(Math.sin(this.t * 4)) * motion;
+    // Closer on a narrow phone, or it would leave the picture.
+    const reach = R * (this.camera.aspect < 0.75 ? 1.5 + 0.18 * hop : 1.75 + 0.3 * hop);
+    this.arrow.position.set(s.x + Math.sin(this.arrowAt) * reach, 0.4, s.z + Math.cos(this.arrowAt) * reach);
+    this.arrow.children[0].rotation.y = a;
+    this.arrow.scale.setScalar(R * (0.82 + 0.08 * hop));
   }
 
   /** Test hook: numbers about the last image. */
