@@ -7,7 +7,7 @@ import { getAgent, getAgentSystemPrompt } from '@/lib/agents';
 import { PLACEHOLDER, redactPersonal } from '@/lib/privacy/personal';
 import { localShield, shield } from '@/lib/safety/child-shield';
 import { MORE, guidedQuestion, guidedSet } from '@/data/chat/guided';
-import { tr } from '@/lib/i18n-text';
+import type { L } from '@/lib/i18n-text';
 
 /**
  * Ziggy's chat (/demo) and the specialist friends (/agents/[agent]).
@@ -30,16 +30,18 @@ type Msg = { role: string; content: string };
 function guidedMessages(guided: unknown, agentId: unknown, lang: string): Msg[] | null {
   if (!guided || typeof guided !== 'object') return null;
   const g = guided as { id?: unknown; more?: { id?: unknown; reply?: unknown } };
+  // The words as they are written (`tr` prepares them for a screen).
+  const raw = (text: L) => (lang === 'fr' ? text.fr : text.en);
   const set = guidedSet(typeof agentId === 'string' ? agentId : null);
   const question = guidedQuestion(set, g.id);
-  if (question) return [{ role: 'user', content: tr(question.text, lang) }];
+  if (question) return [{ role: 'user', content: raw(question.text) }];
   if (g.id !== 'more' || !g.more) return null;
   const before = guidedQuestion(set, g.more.id);
   if (!before) return null;
   const reply = screenAiOutput(stripHtml(String(g.more.reply ?? '').slice(0, 600)));
   // The previous reply comes back from the page: only kept if it still passes the local policy.
-  const context: Msg[] = reply && localShield(reply).ok ? [{ role: 'user', content: tr(before.text, lang) }, { role: 'assistant', content: reply }] : [{ role: 'user', content: tr(before.text, lang) }];
-  return [...context, { role: 'user', content: tr(MORE.ask, lang) }];
+  const context: Msg[] = reply && localShield(reply).ok ? [{ role: 'user', content: raw(before.text) }, { role: 'assistant', content: reply }] : [{ role: 'user', content: raw(before.text) }];
+  return [...context, { role: 'user', content: raw(MORE.ask) }];
 }
 
 

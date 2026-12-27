@@ -13,8 +13,8 @@ import styles from './zouip.module.css';
 export function ZouipLoading({ world, done, text, trouble }: { world: ZouipWorld; done: number; text: string; trouble: { retry: string; back: string; onRetry: () => void; onBack: () => void } | null }) {
   const things = world.items.filter((i) => i.cls <= 3 && !i.golden).slice(0, 6);
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-6 overflow-hidden p-6 text-center" style={{ background: `linear-gradient(180deg, ${world.sky[0]}, ${world.sky[1]} 68%, ${world.ground[0]} 68.2%, ${world.ground[1]})` }} data-tv-scope="">
-      <div className="relative h-72 w-72" aria-hidden="true">
+    <div className={`absolute inset-0 flex flex-col items-center justify-center gap-6 overflow-hidden p-6 text-center ${styles.loading}`} style={{ background: `linear-gradient(180deg, ${world.sky[0]}, ${world.sky[1]} 68%, ${world.ground[0]} 68.2%, ${world.ground[1]})` }} data-tv-scope="">
+      <div className={`relative h-72 w-72 shrink-0 ${styles.picture}`} aria-hidden="true">
         <div className={`absolute inset-x-0 top-0 mx-auto w-56 ${styles.hover}`}>
           <span className="absolute left-1/2 top-2 -translate-x-1/2">
             <MascotCutout pose="wave" width={104} glow={false} />
@@ -36,11 +36,11 @@ export function ZouipLoading({ world, done, text, trouble }: { world: ZouipWorld
               </span>
             ))}
       </div>
-      <p className="max-w-md rounded-3xl bg-white/90 px-5 py-2 font-display text-2xl font-bold text-[#1c2f66] shadow-lg" role="status">
+      <p className="relative max-w-md text-balance rounded-3xl bg-white/90 px-5 py-2 font-display text-2xl font-bold text-[#1c2f66] shadow-lg" role="status">
         {text}
       </p>
       {trouble ? (
-        <div className="flex flex-wrap items-center justify-center gap-3">
+        <div className="relative flex flex-wrap items-center justify-center gap-3">
           <button type="button" data-tv-autofocus="" onClick={trouble.onRetry} className="min-h-20 rounded-full bg-[#5b45d6] px-10 py-4 font-display text-3xl font-bold text-white shadow-lg">
             ↻ {trouble.retry}
           </button>
@@ -49,7 +49,7 @@ export function ZouipLoading({ world, done, text, trouble }: { world: ZouipWorld
           </button>
         </div>
       ) : (
-        <div className="h-5 w-64 overflow-hidden rounded-full bg-white/60 shadow-inner" role="progressbar" aria-label={text} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(done * 100)}>
+        <div className="relative h-5 w-64 overflow-hidden rounded-full bg-white/60 shadow-inner" role="progressbar" aria-label={text} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(done * 100)}>
           <span className="block h-full origin-left rounded-full bg-gradient-to-r from-[#7be0c3] via-[#ffe066] to-[#ff8fc7] transition-transform duration-500 ease-out" style={{ transform: `scaleX(${Math.max(0.05, done)})` }} />
         </div>
       )}

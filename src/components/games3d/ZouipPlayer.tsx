@@ -235,7 +235,7 @@ export function ZouipPlayer() {
           say([tr(HOPLA, locale), tr(e.question.hint, locale)], true, true);
           break;
         case 'giant':
-          pop(`${e.item.type.emoji} ZOUIIIP !`, true);
+          pop(`${e.item.type.emoji} ZOUIIIP\u00a0!`, true);
           break;
         case 'sky':
           pop(tr(w.bravo, locale), true);

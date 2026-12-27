@@ -75,3 +75,5 @@ device, ChildShield on every reply, minute cap, nothing stored (`docs/PERE_NOEL.
 - three.js WebGPU builds one shader per `InstancedMesh` (its key holds the object): for many kinds of things, read the matrices from one storage buffer (`crowd` in `look-gpu.ts`). It also skips the sky light on Lambert materials that WebGL adds.
 - `renderer.setSize` / `setPixelRatio` wipe the canvas: change them before drawing, or draw again at once (a ResizeObserver runs after the frame), else the page flashes.
 - wasm engines: building something big (a mesh) after a flight was created moves the memory; refresh the views before writing, and reserve room in the constructor.
+- `tr()` and the French messages come out with no-break spaces before "! ? : ;" (`src/lib/typography.ts`), so that the sign never starts a line alone: write ordinary spaces, and compare or send to an AI the raw `text.fr`, not `tr(text)`.
+- `public/sw.js` keeps files without a hash in their name (posters, mascot…) until `VERSION` changes: bump it when you replace one.

@@ -32,6 +32,19 @@
   .lift { animation: none; opacity: 0; }
 }
 
+/* The loading picture on a small screen: smaller, so that the words and the buttons stay in view. */
+.loading, .picture { min-width: 0; }
+@media (max-height: 600px) {
+  .loading { gap: 0.75rem; padding: 0.75rem; }
+  .picture { transform: scale(0.72); margin: -2.6rem 0; }
+}
+@media (max-height: 400px) {
+  .loading { gap: 0.4rem; padding: 0.4rem; }
+  .picture { transform: scale(0.55); margin: -4.2rem 0; }
+  .loading p { font-size: 1.25rem; }
+  .loading button { min-height: 3.5rem; padding-block: 0.5rem; font-size: 1.35rem; }
+}
+
 /* A phone held sideways: Ziggy on the left, the worlds on the right, and the big buttons always on the screen. */
 .intro, .hero, .choice, .worlds, .options, .card, .tall, .toast, .big { min-width: 0; }
 @media (max-height: 480px) and (orientation: landscape) {

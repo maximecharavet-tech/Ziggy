@@ -45,7 +45,7 @@ describe('ui text', () => {
     }
   });
   it('picks the locale and falls back to English', () => {
-    expect(ui('almost', 'fr')).toBe('Presque !');
+    expect(ui('almost', 'fr')).toBe('Presque\u00a0!');
     expect(ui('almost', 'en')).toBe('Almost!');
     expect(ui('almost', 'de')).toBe('Almost!');
     expect(ui('missing-key', 'fr')).toBe('missing-key');

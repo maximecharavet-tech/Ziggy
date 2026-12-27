@@ -29,6 +29,7 @@ import {
 } from './logic';
 import { LEARNING_SKILLS } from '@/lib/learning/skills';
 import { classify } from '@/lib/safety/policy';
+import { frenchSpaces } from '@/lib/typography';
 
 const BANDS: Band[] = ['little', 'middle', 'big'];
 const LOCALES = ['fr', 'en'];
@@ -219,7 +220,7 @@ describe('Le Facteur des Planètes — words', () => {
     const d = planGame(5, 'middle')[0];
     const wrong = d.candidates.find((b) => b !== d.answer)!;
     expect(wrongText(d, wrong, 1, 'fr')).toMatch(/bonne adresse/);
-    expect(wrongText(d, wrong, 1, 'fr')).toContain(d.hint.fr);
+    expect(wrongText(d, wrong, 1, 'fr')).toContain(frenchSpaces(d.hint.fr));
     expect(wrongText(d, wrong, 1, 'en')).toContain(d.hint.en);
     expect(wrongText(d, wrong, REVEAL_AFTER, 'fr')).toMatch(/brille/);
     expect(wrongText(d, wrong, REVEAL_AFTER, 'en')).toMatch(/shining/);
