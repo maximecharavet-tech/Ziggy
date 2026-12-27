@@ -1174,7 +1174,9 @@ export class ZouipGame {
     this.lead.y += ((finale || sim.question || n > 1 ? 0 : s0.vz * 0.16 * motion) - this.lead.y) * kl;
     this.camT.x += ((finale ? cx * 0.5 : cx + this.lead.x) - this.camT.x) * k;
     this.camT.z += ((finale ? cz * 0.5 : cz + this.lead.y) - this.camT.z) * k;
-    this.camT.y += (R * (finale ? 1.4 : 1.05) - this.camT.y) * kd;
+    // On a phone held sideways, a little higher: Ziggy's antennas stay under the bar.
+    const high = this.canvas.clientHeight < 480 && !sim.question ? 1.8 : 1.05;
+    this.camT.y += (R * (finale ? 1.4 : high) - this.camT.y) * kd;
     this.camD += (this.wantedDistance() - this.camD) * kd;
     this.shake = Math.max(0, this.shake - dt * 1.5);
     this.boom = Math.max(0, this.boom - dt * 1.8);
@@ -1469,7 +1471,7 @@ export class ZouipGame {
     const R = BEAM[this.sim.level];
     const d = h ? Math.hypot(h.x - s.x, h.z - s.z) : 0;
     const seen = this.arrow.visible;
-    this.arrow.visible = Boolean(h) && d > R * 1.3 && this.sim.phase === 'fly';
+    this.arrow.visible = Boolean(h) && d > R * 1.3 && this.sim.phase === 'fly' && this.opening >= 1;
     if (!h || !this.arrow.visible) return;
     const a = Math.atan2(h.x - s.x, h.z - s.z);
     // Straight ahead, it would be in front of Ziggy: it waits beside the saucer (and does not jump from side to side).

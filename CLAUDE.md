@@ -77,3 +77,4 @@ device, ChildShield on every reply, minute cap, nothing stored (`docs/PERE_NOEL.
 - wasm engines: building something big (a mesh) after a flight was created moves the memory; refresh the views before writing, and reserve room in the constructor.
 - `tr()` and the French messages come out with no-break spaces before "! ? : ;" (`src/lib/typography.ts`), so that the sign never starts a line alone: write ordinary spaces, and compare or send to an AI the raw `text.fr`, not `tr(text)`.
 - `public/sw.js` keeps files without a hash in their name (posters, mascot…) until `VERSION` changes: bump it when you replace one.
+- three.js WebGPU, `mrt()`: every layer except `output` is written without blending. Give the glow layer `setBlendMode('emissive', new THREE.BlendMode(THREE.MaterialBlending))`, or see-through sprites glow as squares and wipe out the glow behind them.

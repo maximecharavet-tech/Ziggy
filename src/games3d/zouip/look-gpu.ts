@@ -517,7 +517,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
       const r: N = length(uv().mul(2).sub(1));
       const w = mix(0.3, 0.06, t);
       const a = smoothstep(1, 0.97, r).mul(smoothstep(float(1).sub(w.mul(2.2)), float(1).sub(w.mul(0.3)), r)).mul(pow(float(1).sub(t), 1.4));
-      const m = new THREE.Mesh(geo, light(c, a, { additive: true, glow: c.mul(0.2) }));
+      const m = new THREE.Mesh(geo, light(c, a, { additive: true, glow: c.mul(0.5) }));
       m.visible = false;
       m.renderOrder = 6;
       group.add(m);
@@ -558,7 +558,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const side = faceDirection.mul(-0.41).add(0.59);
     const a = float(0.08).add(spiral.mul(0.2)).add(rings.mul(0.16)).add(edge.mul(0.34)).add(mist.mul(0.1)).mul(mix(1, 0.85, v.y)).mul(smoothstep(0, 0.05, v.y)).mul(side).mul(power);
     const c = mix(tint, hue(v.y.mul(1.2).sub(time.mul(0.7))).mul(1.25).add(0.25), mega.mul(0.8)).mul(spiral.mul(0.5).add(1.05));
-    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 1, 1, 64, 1, true).translate(0, 0.5, 0), light(c, clamp(a, 0, 0.85), { side: THREE.DoubleSide, glow: c.mul(spiral.mul(0.12).add(night.mul(0.12))).mul(side) }));
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 1, 1, 64, 1, true).translate(0, 0.5, 0), light(c, clamp(a, 0, 0.85), { side: THREE.DoubleSide, glow: c.mul(spiral.mul(0.28).add(night.mul(0.5))) }));
     cone.renderOrder = 4;
 
     const p: N = uv().mul(2).sub(1).mul(1.15);
@@ -583,7 +583,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const h: N = fract(h3.add(time.mul(h2.mul(0.35).add(0.3)).mul(mega.add(1))));
     const rad = mix(0.96, 0.18, pow(h, 0.8)).mul(h2.mul(0.45).add(0.55));
     const ang = h1.mul(6.2831).add(h.mul(9)).add(time.mul(0.6));
-    const mote = light(tint.mul(1.5).add(0.4), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2).mul(sin(h.mul(3.1416)).toVarying()).mul(min(1, power)).mul(0.45), { sprite: true, additive: true, glow: tint.mul(0.25) });
+    const mote = light(tint.mul(1.5).add(0.4), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2).mul(sin(h.mul(3.1416)).toVarying()).mul(min(1, power)).mul(0.5), { sprite: true, additive: true, glow: tint.mul(0.8) });
     mote.positionNode = vec3(cos(ang).mul(rad), h, sin(ang).mul(rad));
     mote.scaleNode = worldSize(size.mul(h1.mul(0.8).add(0.3)));
     const dust = new THREE.Sprite(mote);
@@ -676,7 +676,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const h2 = hash(i.add(433));
     const h3 = hash(i.add(8191));
     const y = fract(h2.sub(drift.mul(h3.mul(0.6).add(0.7))));
-    const m = light(colorNode(color), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 1.4).mul(0.9).mul(power).mul(fall < 0 ? sin(time.mul(1.5).add(h2.mul(60))).mul(0.4).add(0.6).toVarying() : 1), { sprite: true, glow: fall < 0 ? colorNode(color).mul(0.7) : vec3(0) });
+    const m = light(colorNode(color), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 1.4).mul(0.9).mul(power).mul(fall < 0 ? sin(time.mul(1.5).add(h2.mul(60))).mul(0.4).add(0.6).toVarying() : 1), { sprite: true, glow: fall < 0 ? colorNode(color).mul(1.7) : vec3(0) });
     m.positionNode = vec3(h1.sub(0.5).mul(2).add(sin(drift.mul(5).add(h2.mul(40))).mul(0.02)), y, h3.sub(0.5).mul(2));
     m.scaleNode = h2.mul(0.012).add(0.006).mul(size);
     const s = new THREE.Sprite(m);
@@ -933,7 +933,9 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
       try {
         // With its samples from the start: else every shader is prepared for the wrong kind of picture, then made again.
         scenePass = pass(scene, camera, { samples: renderer.samples });
-        scenePass.setMRT(mrt({ output, emissive: vec4(emissive, output.a) }));
+        // The glow layer blends like the picture (three.js does not by default): else a see-through thing glows as a
+        // whole square, and wipes out the glow behind it.
+        scenePass.setMRT(mrt({ output, emissive: vec4(emissive, output.a) }).setBlendMode('emissive', new THREE.BlendMode(THREE.MaterialBlending)));
         pipeline = new THREE.RenderPipeline(renderer, compose(glowing));
         // One spark far below: how sparks are born is prepared too.
         spark?.(0, -900, 0, 0, { color: '#ffffff', n: 1, size: 0.01, speed: 0 });

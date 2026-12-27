@@ -551,8 +551,8 @@ export function ZouipPlayer() {
             />
           ) : null}
           <AnimatePresence>
-            {/* Ziggy speaks first: the counter never covers a sentence. */}
-            {combo && flying && !toast?.big ? (
+            {/* Ziggy speaks first: the counter never covers a sentence, nor the bubbles of a question. */}
+            {combo && flying && !toast?.big && !question ? (
               <motion.p
                 key={combo.id}
                 aria-hidden="true"
