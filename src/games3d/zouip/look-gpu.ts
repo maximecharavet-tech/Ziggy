@@ -15,7 +15,7 @@ import type { BareSpot } from './models';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type N = any;
 const {
-  Fn, If, abs, atan, attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, clamp, color: colorNode, cos, diffuseColor, dot, emissive, exp, float, floor, fract, fwidth, hash,
+  Fn, If, abs, atan, attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, clamp, color: colorNode, cos, diffuseColor, dot, emissive, exp, faceDirection, float, floor, fract, fwidth, hash,
   instanceIndex, instancedArray, instancedBufferAttribute, length, max, min, mix, mod, modelWorldMatrix, mrt, mx_noise_float, normalGeometry, normalView, normalWorld, normalize, output, pass,
   positionGeometry, positionLocal, positionViewDirection, positionWorld, pow, select, sin, smoothstep, step, storage, texture, transformNormalToView, uint, uniform, uv, varying, vec2, vec3,
   vec4,
@@ -554,9 +554,11 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const rings = smoothstep(0.75, 1, sin(v.y.mul(4).sub(time.mul(2)).mul(6.2831)).mul(0.5).add(0.5));
     const mist = noise(vec2(v.x.mul(9), v.y.mul(3).sub(time.mul(1.4))));
     const edge = pow(float(1).sub(abs(dot(normalView, positionViewDirection))), 3);
-    const a = float(0.08).add(spiral.mul(0.2)).add(rings.mul(0.16)).add(edge.mul(0.34)).add(mist.mul(0.1)).mul(mix(1, 0.85, v.y)).mul(smoothstep(0, 0.05, v.y)).mul(power);
+    // The light is behind what flies up, hardly in front: the animals must be seen.
+    const side = faceDirection.mul(-0.41).add(0.59);
+    const a = float(0.08).add(spiral.mul(0.2)).add(rings.mul(0.16)).add(edge.mul(0.34)).add(mist.mul(0.1)).mul(mix(1, 0.85, v.y)).mul(smoothstep(0, 0.05, v.y)).mul(side).mul(power);
     const c = mix(tint, hue(v.y.mul(1.2).sub(time.mul(0.7))).mul(1.25).add(0.25), mega.mul(0.8)).mul(spiral.mul(0.5).add(1.05));
-    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 1, 1, 64, 1, true).translate(0, 0.5, 0), light(c, clamp(a, 0, 0.85), { side: THREE.DoubleSide, glow: c.mul(spiral.mul(0.2).add(night.mul(0.12))) }));
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 1, 1, 64, 1, true).translate(0, 0.5, 0), light(c, clamp(a, 0, 0.85), { side: THREE.DoubleSide, glow: c.mul(spiral.mul(0.12).add(night.mul(0.12))).mul(side) }));
     cone.renderOrder = 4;
 
     const p: N = uv().mul(2).sub(1).mul(1.15);
@@ -581,7 +583,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
     const h: N = fract(h3.add(time.mul(h2.mul(0.35).add(0.3)).mul(mega.add(1))));
     const rad = mix(0.96, 0.18, pow(h, 0.8)).mul(h2.mul(0.45).add(0.55));
     const ang = h1.mul(6.2831).add(h.mul(9)).add(time.mul(0.6));
-    const mote = light(tint.mul(1.5).add(0.4), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2).mul(sin(h.mul(3.1416)).toVarying()).mul(min(1, power)), { sprite: true, additive: true, glow: tint.mul(0.6) });
+    const mote = light(tint.mul(1.5).add(0.4), pow(max(0, float(1).sub(length(uv().mul(2).sub(1)))), 2).mul(sin(h.mul(3.1416)).toVarying()).mul(min(1, power)).mul(0.45), { sprite: true, additive: true, glow: tint.mul(0.25) });
     mote.positionNode = vec3(cos(ang).mul(rad), h, sin(ang).mul(rad));
     mote.scaleNode = worldSize(size.mul(h1.mul(0.8).add(0.3)));
     const dust = new THREE.Sprite(mote);

@@ -1,3 +1,5 @@
+import { useId } from 'react';
+
 interface AgentAvatarProps {
   agentId: string;
   color: string;
@@ -10,7 +12,8 @@ interface AgentAvatarProps {
  * gear of their profession and accented in their own colour.
  */
 export function AgentAvatar({ agentId, color, size = 64, className = '' }: AgentAvatarProps) {
-  const uid = `av-${agentId}`;
+  // One name per drawing: the same friend can be on a page twice (letters and digits only, for `url(#…)`).
+  const uid = `av-${agentId}-${useId().replace(/\W/g, '')}`;
 
   return (
     <svg

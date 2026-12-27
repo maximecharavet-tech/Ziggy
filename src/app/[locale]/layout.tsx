@@ -52,7 +52,14 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   return {
     title: t('title'),
     description: t('description'),
-    icons: { icon: '/favicon.svg' },
+    // The .ico is for older Safari and for robots, which do not read the drawing (.svg).
+    icons: {
+      icon: [
+        { url: '/favicon.ico', sizes: '48x48' },
+        { url: '/favicon.svg', type: 'image/svg+xml' },
+      ],
+      apple: '/icons/apple-touch-icon.png',
+    },
     metadataBase: new URL(SITE_URL),
     openGraph: {
       title: t('title'),
@@ -124,8 +131,6 @@ export default async function LocaleLayout({
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="format-detection" content="telephone=no" />
-        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-        <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
       </head>
       <body className="min-h-screen bg-bg text-text-body antialiased">
         {/* Before the first paint: the Ziggy app / TV attributes (see app-shell.ts), the intro (website only), the theme. */}

@@ -206,7 +206,7 @@ export function makeVillageHouse(o: HouseOpts): THREE.Group {
       fb.position.set(x, y - 0.42, o.d / 2 + 0.1);
       g.add(fb);
       for (let k = 0; k < 4; k++) {
-        const fl = new THREE.Mesh(new THREE.IcosahedronGeometry(0.08, 0), mat(flowerCols[(k + f + Math.round(x * 3)) % flowerCols.length]));
+        const fl = new THREE.Mesh(new THREE.IcosahedronGeometry(0.08, 0), mat(flowerCols[(k + f + Math.round((x + o.w) * 3)) % flowerCols.length]));
         fl.position.set(x - 0.24 + k * 0.16, y - 0.3, o.d / 2 + 0.16);
         g.add(fl);
       }

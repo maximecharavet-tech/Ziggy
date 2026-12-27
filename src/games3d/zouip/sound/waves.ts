@@ -118,7 +118,8 @@ const MALLETS = {
   glock: { seconds: 1.8, list: [[1, 1, 0.62], [2.76, 0.3, 0.26], [5.4, 0.16, 0.12], [8.93, 0.06, 0.05]], knock: 0.06 },
   /** A music box: thin, with a small tooth click. */
   box: { seconds: 1.6, list: [[1, 1, 0.55], [2.01, 0.16, 0.4], [3.02, 0.22, 0.24], [5.1, 0.1, 0.1], [7.3, 0.05, 0.05]], knock: 0.1 },
-  bass: { seconds: 0.9, list: [[1, 1, 0.34], [2, 0.42, 0.2], [3, 0.16, 0.1], [4, 0.06, 0.05]], knock: 0.06 },
+  /** Rich in harmonics: a phone cannot play the lowest one, the ear puts it back. */
+  bass: { seconds: 0.9, list: [[1, 0.8, 0.34], [2, 0.7, 0.26], [3, 0.42, 0.18], [4, 0.22, 0.12], [5, 0.1, 0.07]], knock: 0.08 },
 } as const satisfies Record<string, { seconds: number; list: readonly (readonly [ratio: number, amp: number, decay: number, attack?: number])[]; knock: number }>;
 export type Mallet = keyof typeof MALLETS;
 
@@ -265,6 +266,8 @@ interface Throat {
   breath?: number;
   /** Shaking of the voice: times per second, how much. */
   shake?: [number, number];
+  /** Nothing below this pitch (a small animal has no deep chest). */
+  above?: number;
 }
 
 function sing(rate: number, v: Throat): Wave {
@@ -274,6 +277,9 @@ function sing(rate: number, v: Throat): Wave {
   const gains = [1, 0.62, 0.3];
   let phase = 0;
   let smooth = 0;
+  // Two gentle filters that take the rumble away.
+  const cut = 1 - Math.exp((-TAU * (v.above ?? 90)) / rate);
+  const deep = [0, 0];
   for (let i = 0; i < out.length; i++) {
     const q = i / out.length;
     const t = i / rate;
@@ -286,6 +292,7 @@ function sing(rate: number, v: Throat): Wave {
     const src = (pulse - smooth * 0.55) * (1 - (v.breath ?? 0.06)) + rnd() * (v.breath ?? 0.06);
     let y = 0;
     f.forEach((r, k) => (y += r.run(src) * gains[k]));
+    for (let k = 0; k < 2; k++) y -= deep[k] += (y - deep[k]) * cut;
     out[i] = y * curve(v.loud, q) * (1 + wave * 0.8);
   }
   return finish(out, rate);
@@ -317,7 +324,7 @@ export type Cry = 'pop' | 'moo' | 'quack' | 'meow' | 'woof' | 'baa' | 'ribbit' |
 export function cry(kind: Cry, rate: number): Wave {
   switch (kind) {
     case 'moo':
-      return sing(rate, { seconds: 1, pitch: [[0, 128], [0.35, 158], [1, 112]], mouth: [[[0, 240], [0.25, 380], [1, 300]], [[0, 900], [0.3, 760], [1, 640]], still(2300)], loud: [[0, 0], [0.1, 0.55], [0.35, 1], [0.7, 0.8], [1, 0]], breath: 0.04 });
+      return sing(rate, { seconds: 1, pitch: [[0, 128], [0.35, 158], [1, 112]], mouth: [[[0, 240], [0.25, 380], [1, 300]], [[0, 900], [0.3, 760], [1, 640]], still(2300)], loud: [[0, 0], [0.1, 0.55], [0.35, 1], [0.7, 0.8], [1, 0]], breath: 0.04, above: 170 });
     case 'baa':
       return sing(rate, { seconds: 0.72, pitch: [[0, 270], [0.2, 300], [1, 245]], mouth: [[[0, 420], [0.2, 780], [1, 700]], [[0, 1300], [0.2, 1700], [1, 1550]], still(2600)], loud: [[0, 0], [0.08, 0.7], [0.3, 1], [0.8, 0.7], [1, 0]], shake: [9.5, 0.55] });
     case 'meow':
@@ -332,11 +339,11 @@ export function cry(kind: Cry, rate: number): Wave {
     }
     case 'ribbit': {
       const croak = (seconds: number, from: number, to: number, beat: number) =>
-        sing(rate, { seconds, pitch: still(beat), mouth: [[[0, from], [1, to]], [[0, from * 1.9], [1, to * 1.9]], still(2600)], loud: [[0, 0], [0.15, 0.9], [0.7, 1], [1, 0]] });
+        sing(rate, { seconds, pitch: still(beat), mouth: [[[0, from], [1, to]], [[0, from * 1.9], [1, to * 1.9]], still(2600)], loud: [[0, 0], [0.15, 0.9], [0.7, 1], [1, 0]], above: 480 });
       return chain(rate, [{ wave: croak(0.15, 520, 700, 58), at: 0, gain: 0.8 }, { wave: croak(0.17, 700, 1050, 74), at: 0.18 }]);
     }
     case 'roar':
-      return sing(rate, { seconds: 0.85, pitch: [[0, 84], [0.3, 112], [1, 70]], mouth: [[[0, 320], [0.35, 620], [1, 380]], [[0, 800], [0.35, 1150], [1, 820]], still(2300)], loud: [[0, 0], [0.2, 0.9], [0.5, 1], [1, 0]], breath: 0.3, shake: [24, 0.18] });
+      return sing(rate, { seconds: 0.85, pitch: [[0, 84], [0.3, 112], [1, 70]], mouth: [[[0, 320], [0.35, 620], [1, 380]], [[0, 800], [0.35, 1150], [1, 820]], still(2300)], loud: [[0, 0], [0.2, 0.9], [0.5, 1], [1, 0]], breath: 0.3, shake: [24, 0.18], above: 210 });
     case 'honk': {
       const horn = (hz: number) => sing(rate, { seconds: 0.15, pitch: still(hz), mouth: [still(620), still(1450), still(2600)], loud: [[0, 0], [0.08, 1], [0.8, 0.9], [1, 0]], breath: 0.02 });
       return chain(rate, [0, 0.2].flatMap((at) => [{ wave: horn(392), at }, { wave: horn(494), at, gain: 0.8 }]));

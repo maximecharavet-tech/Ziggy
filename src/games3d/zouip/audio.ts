@@ -34,9 +34,9 @@ const ROOTS: Record<Instrument, readonly number[]> = {
 const tone = (i: Instrument, rate: number, f: number): Tone =>
   i === 'pluck' ? pluck(rate, f, 0.75) : i === 'nylon' ? pluck(rate, f, 0.3, 1.1) : i === 'whistle' ? blown(rate, f, 0.12, 1.8) : i === 'horn' ? blown(rate, f, 0.62) : i === 'strings' ? pad(rate, f) : mallet(i, rate, f);
 
-/** Loudness of each instrument in the band. */
-const LEVEL: Record<Instrument, number> = { pluck: 0.2, nylon: 0.16, marimba: 0.42, steel: 0.34, glock: 0.2, box: 0.3, whistle: 0.26, horn: 0.22, strings: 0.11, bass: 0.5 };
-const BEAT: Record<Drum, number> = { kick: 0.5, snare: 0.17, clap: 0.16, hat: 0.07, shaker: 0.07, jingle: 0.09, conga: 0.2, wood: 0.12, tom: 0.22 };
+/** Loudness of each instrument in the band, balanced on measures: the bass must be heard on a phone, the saucer above everything. */
+const LEVEL: Record<Instrument, number> = { pluck: 0.2, nylon: 0.18, marimba: 0.4, steel: 0.3, glock: 0.2, box: 0.34, whistle: 0.24, horn: 0.2, strings: 0.12, bass: 0.3 };
+const BEAT: Record<Drum, number> = { kick: 0.36, snare: 0.22, clap: 0.22, hat: 0.2, shaker: 0.2, jingle: 0.22, conga: 0.2, wood: 0.16, tom: 0.2 };
 /** From which size of the saucer each drum joins in. */
 const JOINS: Record<Drum, number> = { shaker: 2, hat: 2, jingle: 2, kick: 3, wood: 4, conga: 4, snare: 4, clap: 4, tom: 5 };
 
@@ -98,7 +98,7 @@ export class ZouipAudio {
     const echo = ctx.createConvolver();
     echo.buffer = this.roomShape(ctx);
     echo.connect(master);
-    this.desk = { ctx, master, fx: gain(0.62, master), music: gain(this.ducked ? 0.22 : 0.6, master), room: gain(0.5, echo) };
+    this.desk = { ctx, master, fx: gain(0.85, master), music: gain(this.ducked ? 0.2 : 0.52, master), room: gain(0.5, echo) };
     if (!this.noise) {
       this.noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const d = this.noise.getChannelData(0);
@@ -242,8 +242,8 @@ export class ZouipAudio {
     if (!d || d.ctx.currentTime - this.last < 0.035) return;
     const t = (this.last = d.ctx.currentTime);
     const n = hz(this.key + scale(Math.min(combo, 14)) + 12 - Math.min(12, (cls - 1) * 2));
-    this.beep(n * 0.6, t, 0.16, 'sine', 0.2, n * 1.5);
-    this.beep(n * 1.5, t + 0.09, 0.22, 'triangle', 0.12, undefined, 0.25);
+    this.beep(n * 0.6, t, 0.17, 'sine', 0.42, n * 1.5);
+    this.beep(n * 1.5, t + 0.09, 0.24, 'triangle', 0.26, undefined, 0.25);
   }
 
   /** The voice of a thing: bigger ones speak lower. */
@@ -252,7 +252,7 @@ export class ZouipAudio {
     if (!d || d.ctx.currentTime - this.lastCry < 0.09) return;
     this.lastCry = d.ctx.currentTime;
     const speed = (1.16 - Math.min(0.42, cls * 0.05)) * (0.94 + Math.random() * 0.12);
-    this.play(`cry-${v}`, (rate) => ({ wave: cry(v, rate), root: 1 }), d.ctx.currentTime + 0.05, speed, 0.34, d.fx, 0, 0.18);
+    this.play(`cry-${v}`, (rate) => ({ wave: cry(v, rate), root: 1 }), d.ctx.currentTime + 0.05, speed, 0.38, d.fx, 0, 0.18);
   }
 
   /** Rings climb a scale, one note each. */
@@ -281,7 +281,7 @@ export class ZouipAudio {
         this.hiss(t, 2.4, 200, 6000, 0.13, 0.6);
         break;
       case 'toobig':
-        this.beep(140, t, 0.28, 'sine', 0.16, 210);
+        this.beep(170, t, 0.3, 'triangle', 0.34, 255);
         break;
       case 'grow':
         this.run('marimba', [12, 16, 19, 24, 28], t, 0.07, 0.9);
@@ -297,16 +297,17 @@ export class ZouipAudio {
         this.run('glock', [24, 28, 31, 36], t + 0.2, 0.075, 1.1, 0.6);
         break;
       case 'wrong': // a soap bubble that pops, never a buzzer
-        this.beep(900, t, 0.08, 'sine', 0.14, 1700);
-        this.beep(420, t + 0.1, 0.2, 'sine', 0.08, 520);
+        this.beep(900, t, 0.09, 'sine', 0.3, 1700);
+        this.beep(420, t + 0.1, 0.22, 'sine', 0.2, 520, 0.3);
         break;
       case 'ready':
         this.run('glock', [24, 28, 31], t, 0.06, 0.8);
         break;
       case 'mega':
-        this.hiss(t, 1.1, 200, 6000, 0.2, 0.5);
-        this.beep(110, t, 1, 'sawtooth', 0.05, 880);
-        this.beep(220, t, 1, 'triangle', 0.12, 1320, 0.4);
+        this.hiss(t, 1.1, 200, 6000, 0.34, 0.5);
+        this.beep(110, t, 1, 'sawtooth', 0.1, 880);
+        this.beep(220, t, 1, 'triangle', 0.26, 1320, 0.4);
+        this.run('glock', [12, 16, 19, 24, 28, 31, 36], t + 0.15, 0.09, 0.7, 0.5);
         break;
       case 'giant':
         this.beep(55, t, 2.4, 'sine', 0.3, 220);
@@ -373,7 +374,8 @@ export class ZouipAudio {
         const rest = notes.slice(i + 1).findIndex((x) => x !== null);
         const len = (rest < 0 ? tune.bar - i : rest + 1) * e;
         const lead = night || (layers < 2 && bar % 16 < 8) ? tune.night : tune.lead;
-        const up = night || lead === 'glock' ? 12 : 0;
+        // Bells sing an octave above; a whistle up there would be shrill.
+        const up = lead === 'glock' ? 12 : 0;
         const loud = (s % 4 === 0 ? 1 : 0.86) * (night ? 0.85 : 1);
         this.note(lead, key + 12 + note + up + high, at, Math.min(len, e * 3), loud, out, night ? 0.5 : 0.22);
         if (full && !night) this.note(tune.lead, key + 12 + under(note, chord), at, Math.min(len, e * 3), loud * 0.5, out, 0.2);
@@ -389,7 +391,7 @@ export class ZouipAudio {
         chord.forEach((c, k) => {
           const semi = key + (c > 7 ? c - 12 : c) + (tune.comp === 'marimba' ? 12 : 0);
           // A strum, not a block.
-          this.note(tune.comp, semi, at + k * 0.012, e * 1.2, i % 4 === 2 ? 1 : 0.8, out, 0.12);
+          this.note(tune.comp, semi, at + k * 0.012, e * 1.2, (i % 4 === 2 ? 1 : 0.8) * (tune.comp === 'marimba' ? 0.4 : 1), out, 0.12);
         });
       // Little bells run along the chord.
       if ((full && !night) || (night && layers >= 9)) this.note('glock', key + 24 + chord[[0, 2, 1, 2][i % 4]], at, 0, night ? 0.35 : 0.3, out, 0.5);
@@ -415,7 +417,7 @@ export class ZouipAudio {
 
   duck(on: boolean) {
     this.ducked = on;
-    if (this.desk) this.desk.music.gain.setTargetAtTime(on ? 0.22 : 0.6, this.desk.ctx.currentTime, 0.15);
+    if (this.desk) this.desk.music.gain.setTargetAtTime(on ? 0.2 : 0.52, this.desk.ctx.currentTime, 0.15);
   }
 
   setPaused(p: boolean) {

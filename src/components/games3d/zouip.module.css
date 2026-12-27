@@ -31,3 +31,35 @@
   .hover, .lamp, .slide, .nudge { animation: none; }
   .lift { animation: none; opacity: 0; }
 }
+
+/* A phone held sideways: Ziggy on the left, the worlds on the right, and the big buttons always on the screen. */
+.intro, .hero, .choice, .worlds, .options, .card, .tall, .toast, .big { min-width: 0; }
+@media (max-height: 480px) and (orientation: landscape) {
+  .tall { display: none; }
+  .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.5fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    align-content: center;
+    gap: 0.4rem 1.25rem;
+    padding: 0.6rem max(1rem, env(safe-area-inset-right)) 0.6rem max(1rem, env(safe-area-inset-left));
+  }
+  .hero { flex-direction: column; grid-row: 1; }
+  .hero > div:first-child { width: 7rem; height: 8rem; }
+  .hero > div:last-child { flex-direction: row; gap: 0.5rem; }
+  .hero h1 { font-size: 1.65rem; }
+  .choice { display: block; grid-column: 2; grid-row: 1 / span 2; }
+  .worlds { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .worlds > li { grid-column: auto; }
+  .worlds { gap: 0.6rem; }
+  .worlds button { min-height: 0; height: calc((100dvh - 2.4rem) / 2); gap: 0.15rem; }
+  .worlds button > span:first-child { font-size: 3rem; }
+  .worlds button > span:nth-child(2) { font-size: 1rem; }
+  .options { grid-column: 1; grid-row: 2; gap: 0.4rem; }
+  .card { padding: 0.9rem 1.25rem; }
+  .card h2 { font-size: 1.35rem; }
+  /* What Ziggy says: in the corner, beside the saucer, never over it. */
+  .toast { inset-inline: max(0.75rem, env(safe-area-inset-left)) auto; bottom: 0.75rem; margin: 0; max-width: 38%; padding: 0.4rem 0.9rem; font-size: 1.05rem; line-height: 1.25; }
+  .big { font-size: 1.2rem; }
+}

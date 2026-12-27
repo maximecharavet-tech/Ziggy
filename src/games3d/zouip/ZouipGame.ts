@@ -318,7 +318,12 @@ export class ZouipGame {
     this.scene.add(this.arrow, this.rainbow);
 
     this.quality = firstQuality(look.kind, look.rich);
-    this.resize = new ResizeObserver(() => this.fit());
+    this.resize = new ResizeObserver(() => {
+      if (this.gone) return;
+      this.fit();
+      // A new size wipes the picture: drawn again at once (a turned phone, even during a pause).
+      if (this.paused || this.running) this.look.render(this.scene, this.camera, 0);
+    });
     this.resize.observe(canvas.parentElement ?? canvas);
     this.applyQuality();
     canvas.addEventListener('pointerdown', this.onDown);
@@ -701,8 +706,6 @@ export class ZouipGame {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.look.resized(h * this.look.renderer.getPixelRatio(), this.camera.fov);
-    // A paused picture is drawn once more (a turned phone).
-    if (this.paused) this.look.render(this.scene, this.camera, 0);
   }
 
   private applyQuality() {
@@ -859,6 +862,8 @@ export class ZouipGame {
     this.raf = requestAnimationFrame(this.loop);
     const raw = this.clock.getDelta();
     const dt = Math.min(0.1, raw);
+    // Before the picture: changing its size wipes it.
+    if (this.opening >= 1) this.adapt(raw);
     this.t += dt;
     // Fixed steps: the same game at 30 or 120 images per second.
     this.acc += dt;
@@ -876,7 +881,6 @@ export class ZouipGame {
     if (this.hudT <= 0) this.emit();
     if (++this.frame % 2 === 0 && QUALITY[this.quality].shadows === 2) this.sun.shadow.needsUpdate = true;
     this.look.render(this.scene, this.camera, dt);
-    if (this.opening >= 1) this.adapt(raw);
   };
 
   private adapt(raw: number) {

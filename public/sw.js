@@ -15,7 +15,7 @@
  *   audio requests included. Same-origin only, nothing leaves the device.
  * Bump VERSION to clear old caches.
  */
-const VERSION = 'ziggy-v8';
+const VERSION = 'ziggy-v9';
 const STATIC = `${VERSION}-static`;
 const PAGES = `${VERSION}-pages`;
 const VOICE = `${VERSION}-voice`;
@@ -82,7 +82,9 @@ self.addEventListener('fetch', (event) => {
       (async () => {
         const hit = await caches.match(req); // the kept stories first, then the static cache
         if (hit) return hit;
-        const res = await fetch(req);
+        // Files without a hash in their name (posters, mascot…): ask the server whether they changed, or an old copy
+        // of the browser would be kept here for the whole life of this VERSION.
+        const res = await fetch(req, url.pathname.startsWith('/_next/static/') ? undefined : { cache: 'no-cache' });
         if (res.ok) (await caches.open(STATIC)).put(req, res.clone());
         return res;
       })()

@@ -607,7 +607,8 @@ export function makeBeam(color: string, shared: Shared, motes: number) {
           float rg = 0.5 + 0.5 * sin(6.2831 * (vU.y * 4.0 - uTime * 2.0));
           float a = 0.10 + 0.20 * smoothstep(0.6, 1.0, sp) + 0.16 * smoothstep(0.75, 1.0, rg);
           a += 0.32 * pow(1.0 - vF, 3.0);
-          a *= mix(1.0, 0.85, vU.y) * smoothstep(0.0, 0.05, vU.y);
+          // The light is behind what flies up, hardly in front: the animals must be seen.
+          a *= mix(1.0, 0.85, vU.y) * smoothstep(0.0, 0.05, vU.y) * (gl_FrontFacing ? 0.36 : 1.0);
           vec3 c = mix(uColor, hue(vU.y * 1.2 - uTime * 0.7) * 1.25 + 0.25, uMega * 0.8);
           gl_FragColor = vec4(c * (1.05 + 0.5 * smoothstep(0.7, 1.0, sp)), clamp(a * uPower, 0.0, 0.85));
           #include <tonemapping_fragment>
@@ -654,7 +655,7 @@ export function makeBeam(color: string, shared: Shared, motes: number) {
       vertexShader: `uniform float uTime; uniform float uH; uniform float uSize; uniform float uMega; varying float vA;
         void main() { float h = fract(position.z + uTime * (0.35 + 0.3 * position.y) * (1.0 + uMega)); float r = mix(0.95, 0.18, h) * position.y; float a = 6.2831 * position.x + h * 7.0;
         vec4 mv = modelViewMatrix * vec4(cos(a) * r, h, sin(a) * r, 1.0); vA = sin(h * 3.1416); gl_Position = projectionMatrix * mv; gl_PointSize = uSize * (0.5 + position.x) * uH / -mv.z; }`,
-      fragmentShader: 'uniform float uPower; uniform vec3 uColor; varying float vA; void main() { float r = length(gl_PointCoord * 2.0 - 1.0); float a = pow(max(0.0, 1.0 - r), 2.0); gl_FragColor = vec4(uColor * 1.6 + a, a * vA * min(1.0, uPower)); }',
+      fragmentShader: 'uniform float uPower; uniform vec3 uColor; varying float vA; void main() { float r = length(gl_PointCoord * 2.0 - 1.0); float a = pow(max(0.0, 1.0 - r), 2.0); gl_FragColor = vec4(uColor * 1.6 + a, a * vA * 0.8 * min(1.0, uPower)); }',
     })
   );
   dust.frustumCulled = false;

@@ -26,6 +26,7 @@ import { Ziggy3D } from '@/components/ziggy3d/Ziggy3D';
 import { isTv, useTvStepFocus } from './tv-step-focus';
 import { ZouipLoading } from './ZouipLoading';
 import { ZouipGesture, type Pointer } from './ZouipGesture';
+import styles from './zouip.module.css';
 
 const T = {
   title: { fr: 'Ziggy Zouip !', en: 'Ziggy Zouip!' },
@@ -550,15 +551,16 @@ export function ZouipPlayer() {
             />
           ) : null}
           <AnimatePresence>
-            {combo && flying ? (
+            {/* Ziggy speaks first: the counter never covers a sentence. */}
+            {combo && flying && !toast?.big ? (
               <motion.p
                 key={combo.id}
                 aria-hidden="true"
                 initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.2, rotate: -16 }}
                 animate={{ opacity: 1, scale: 1, rotate: -7 }}
-                exit={{ opacity: 0, scale: reduce ? 1 : 1.5 }}
+                exit={{ opacity: 0, scale: reduce ? 1 : 1.5, transition: { duration: 0.12 } }}
                 transition={{ type: 'spring', stiffness: 520, damping: 15 }}
-                className="pointer-events-none absolute inset-x-0 bottom-[27%] text-center font-display text-5xl font-bold sm:text-7xl"
+                className="pointer-events-none absolute inset-x-0 bottom-[max(23%,11.5rem)] text-center landscape:bottom-[23%] font-display text-5xl font-bold sm:text-7xl"
                 style={{ color: '#ffd23f', WebkitTextStroke: '10px #5b2fb8', paintOrder: 'stroke fill', filter: 'drop-shadow(0 6px 0 #1c2f66)' }}
               >
                 ZOUIP ×{combo.n}
@@ -574,7 +576,7 @@ export function ZouipPlayer() {
                 exit={{ opacity: 0, transition: { duration: 0.06 } }}
                 transition={{ type: 'spring', stiffness: 420, damping: 20 }}
                 role="status"
-                className={`pointer-events-none absolute inset-x-4 bottom-32 mx-auto max-lg:landscape:bottom-4 w-fit max-w-md rounded-3xl bg-white/95 px-5 py-2 text-center font-display font-bold shadow-xl ring-2 ring-[#ffe066] ${toast.big ? 'text-2xl sm:text-3xl' : 'text-lg sm:text-xl'}`}
+                className={`pointer-events-none absolute inset-x-4 bottom-32 mx-auto w-fit max-w-md rounded-3xl bg-white/95 px-5 py-2 text-center font-display font-bold shadow-xl ring-2 ring-[#ffe066] ${toast.big ? 'text-2xl sm:text-3xl' : 'text-lg sm:text-xl'} ${styles.toast} ${toast.big ? styles.big : ''}`}
               >
                 {toast.text}
               </motion.p>
@@ -605,8 +607,10 @@ export function ZouipPlayer() {
 
           {state.paused ? (
             <div className="absolute inset-0 grid place-items-center bg-[#2b2150]/40 p-6" data-tv-scope="">
-              <div className="flex flex-col items-center gap-4 rounded-[2rem] bg-white p-6 text-center shadow-2xl">
-                <MascotCutout pose="wave" width={110} glow={false} />
+              <div className={`flex flex-col items-center gap-4 rounded-[2rem] bg-white p-6 text-center shadow-2xl ${styles.card}`}>
+                <span className={styles.tall}>
+                  <MascotCutout pose="wave" width={110} glow={false} />
+                </span>
                 <p className="font-display text-2xl font-bold">{tr(T.paused, locale)}</p>
                 <button type="button" data-tv-autofocus="" onClick={() => setPaused(false)} className="min-h-20 rounded-full bg-[#5b45d6] px-10 py-4 font-display text-3xl font-bold text-white shadow-lg">
                   ▶ {tr(T.resume, locale)}
@@ -625,7 +629,7 @@ export function ZouipPlayer() {
           <motion.div
             initial={reduce ? { opacity: 0 } : { opacity: 0, y: 40 }}
             animate={{ opacity: 1, y: 0 }}
-            className="mt-auto w-full max-w-lg rounded-[2rem] bg-white/95 p-4 landscape:max-w-md lg:mt-0 text-center shadow-[0_20px_60px_rgba(40,40,120,.35)] ring-2 ring-white sm:p-6"
+            className={`mt-auto w-full max-w-lg rounded-[2rem] bg-white/95 p-4 landscape:max-w-md lg:mt-0 text-center ${styles.card} shadow-[0_20px_60px_rgba(40,40,120,.35)] ring-2 ring-white sm:p-6`}
           >
             <h2 className="font-display text-2xl font-bold sm:text-3xl">🛸 {tr(T.end, locale)}</h2>
             <p className="mt-1 text-4xl" aria-label={`${outcome.stars} ⭐`}>
@@ -636,9 +640,9 @@ export function ZouipPlayer() {
               <span className="font-display text-3xl text-[#5b45d6]">{state?.caught ?? 0}</span> {tr(T.caught, locale)}
             </p>
             {found.length ? (
-              <>
+              <div className={styles.tall}>
                 <p className="mt-3 text-sm font-bold text-[#4d5f86]">
-                  {tr(T.fresh, locale)} ({save.album.length} / {ALBUM_TOTAL})
+                  {tr(T.fresh, locale)} (<bdi>{`${save.album.length} / ${ALBUM_TOTAL}`}</bdi>)
                 </p>
                 <ul className="mt-1 flex max-h-28 flex-wrap sm:max-h-40 justify-center gap-1.5 overflow-y-auto">
                   {found.map((id) => {
@@ -652,9 +656,9 @@ export function ZouipPlayer() {
                     ) : null;
                   })}
                 </ul>
-              </>
+              </div>
             ) : null}
-            <div className="mt-2">
+            <div className={`mt-2 ${styles.tall}`}>
               <MomentChips moments={outcome.magic} locale={locale} />
             </div>
             <div className="mt-4 flex flex-wrap justify-center gap-3">
@@ -667,7 +671,7 @@ export function ZouipPlayer() {
               <button type="button" onClick={() => start(world)} className="min-h-14 rounded-full bg-[#ffe066] px-6 py-3 font-display text-lg font-bold shadow">
                 ↻ {tr(T.again, locale)}
               </button>
-              <Link href="/monde" className="grid min-h-14 place-items-center rounded-full bg-[#eaf4ff] px-6 py-3 font-display text-lg font-bold text-[#355a9c]">
+              <Link href="/monde" className={`grid min-h-14 place-items-center rounded-full bg-[#eaf4ff] px-6 py-3 font-display text-lg font-bold text-[#355a9c] ${styles.tall}`}>
                 {tr(T.back, locale)}
               </Link>
             </div>
@@ -682,31 +686,62 @@ export function ZouipPlayer() {
 
       {phase === 'intro' ? (
         <div className="absolute inset-0 overflow-y-auto bg-gradient-to-b from-[#4aa8ff] via-[#a9dcff] to-[#e6ffd9]">
-          <div className="mx-auto flex min-h-full max-w-4xl flex-col items-center justify-center gap-3 p-4 py-4 text-center">
-            {/* The real Ziggy in 3D, alive: he waves, blinks and follows the finger. */}
-            <div className="relative h-44 w-72 sm:h-52 sm:w-80" aria-hidden="true">
-              <span className="absolute inset-x-4 bottom-2 h-10 rounded-[50%] bg-[#1c2f66]/20 blur-md" />
-              <Ziggy3D className="mx-auto h-full w-52" idle="wave" mood="excited" framing="full" fallback="wave" priorityFallback />
-              {['⭐', '🍓', '🐮', '🏠'].map((e, i) => (
-                <motion.span
-                  key={e}
-                  className="absolute text-4xl drop-shadow-md sm:text-5xl"
-                  style={{ left: `${[2, 80, 0, 84][i]}%`, top: `${[8, 2, 58, 56][i]}%` }}
-                  animate={reduce ? undefined : { y: [0, -14, 0], rotate: [-10, 10, -10] }}
-                  transition={{ duration: 2.6 + i * 0.4, repeat: Infinity, ease: 'easeInOut', delay: i * 0.3 }}
-                >
-                  {e}
-                </motion.span>
-              ))}
-            </div>
-            <h1 className="font-display text-5xl font-bold text-[#1c2f66] sm:text-6xl">{tr(T.title, locale)}</h1>
-            <div className="flex max-w-xl items-center gap-3">
-              <p className="text-base font-semibold text-[#23386f] sm:text-lg">{tr(T.teaser, locale)}</p>
-              <SayButton texts={[tr(T.teaser, locale), tr(T.how, locale), tr(T.pick, locale)]} locale={locale} />
+          <div className={`mx-auto flex min-h-full max-w-5xl flex-col items-center justify-center gap-3 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] text-center sm:gap-4 sm:p-6 ${styles.intro}`}>
+            <div className={`flex items-center justify-center gap-2 sm:flex-col sm:gap-1 ${styles.hero}`}>
+              {/* The real Ziggy in 3D, alive: he waves, blinks and follows the finger. */}
+              <div className="relative h-32 w-28 shrink-0 sm:h-52 sm:w-80" aria-hidden="true">
+                <span className="absolute inset-x-4 bottom-2 h-6 rounded-[50%] bg-[#1c2f66]/20 blur-md sm:h-10" />
+                <Ziggy3D className="mx-auto h-full w-full sm:w-52" idle="wave" mood="excited" framing="full" fallback="wave" priorityFallback />
+                {['⭐', '🍓', '🐮', '🏠'].map((e, i) => (
+                  <motion.span
+                    key={e}
+                    className={`absolute hidden text-5xl drop-shadow-md sm:block ${styles.tall}`}
+                    style={{ left: `${[2, 80, 0, 84][i]}%`, top: `${[8, 2, 58, 56][i]}%` }}
+                    animate={reduce ? undefined : { y: [0, -14, 0], rotate: [-10, 10, -10] }}
+                    transition={{ duration: 2.6 + i * 0.4, repeat: Infinity, ease: 'easeInOut', delay: i * 0.3 }}
+                  >
+                    {e}
+                  </motion.span>
+                ))}
+              </div>
+              <div className="flex flex-col items-center gap-2 sm:flex-row">
+                <h1 className="font-display whitespace-nowrap text-[2.15rem] font-bold leading-none text-[#1c2f66] sm:text-6xl">{tr(T.title, locale)}</h1>
+                <SayButton texts={[tr(T.teaser, locale), tr(T.how, locale), tr(T.pick, locale)]} locale={locale} />
+              </div>
             </div>
 
             {supported ? (
               <>
+                <div className={`contents ${styles.choice}`}>
+                <h2 className={`font-display text-xl font-bold text-[#1c2f66] sm:text-2xl ${styles.tall}`}>{tr(T.pick, locale)}</h2>
+                <ul className={`grid w-full grid-cols-2 gap-2.5 sm:grid-cols-6 sm:gap-4 lg:grid-cols-5 ${styles.worlds}`}>
+                  {WORLDS.map((w, i) => {
+                    const got = w.items.filter((x) => save.album.includes(x.id)).length;
+                    return (
+                      <li key={w.id} className={i === 0 ? 'col-span-2 sm:col-span-3 lg:col-span-1' : i === 1 ? 'sm:col-span-3 lg:col-span-1' : 'sm:col-span-2 lg:col-span-1'}>
+                        <button
+                          type="button"
+                          disabled={!hydrated}
+                          onClick={() => start(w)}
+                          data-tv-autofocus={i === 0 ? '' : undefined}
+                          className="flex h-full min-h-[6.6rem] w-full flex-col items-center justify-center gap-0.5 rounded-[1.8rem] p-2 shadow-lg sm:min-h-44 sm:gap-1.5 sm:p-3 ring-4 ring-white/80 transition hover:-translate-y-1 active:scale-95 disabled:opacity-60"
+                          style={{ background: `linear-gradient(170deg, ${w.sky[0]}, ${w.sky[1]} 60%, ${w.ground[0]} 61%)` }}
+                        >
+                          <span className="text-[2.6rem] leading-tight drop-shadow sm:text-7xl" aria-hidden="true">
+                            {w.emoji}
+                          </span>
+                          <span className="rounded-full bg-white px-3 py-0.5 font-display text-base font-bold leading-tight sm:text-xl">{tr(w.name, locale)}</span>
+                          <span dir="ltr" className="rounded-full bg-white/90 px-2 text-xs font-bold">
+                            📖 {got} / {w.items.length}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                </div>
+
+                <div className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-2 ${styles.options}`}>
                 <div className="flex gap-2 rounded-full bg-white/70 p-1.5 shadow" role="group" aria-label={tr(players === 1 ? T.one : T.two, locale)}>
                   {([1, 2] as const).map((n) => (
                     <button
@@ -721,36 +756,6 @@ export function ZouipPlayer() {
                     </button>
                   ))}
                 </div>
-                {players === 2 ? <p className="text-sm font-bold text-[#23386f]">{tr(T.twoHow, locale)}</p> : null}
-
-                <h2 className="font-display text-xl font-bold text-[#1c2f66]">{tr(T.pick, locale)}</h2>
-                <ul className="grid w-full grid-cols-2 gap-3 sm:grid-cols-5">
-                  {WORLDS.map((w, i) => {
-                    const got = w.items.filter((x) => save.album.includes(x.id)).length;
-                    return (
-                      <li key={w.id} className={i === 0 ? 'col-span-2 sm:col-span-1' : ''}>
-                        <button
-                          type="button"
-                          disabled={!hydrated}
-                          onClick={() => start(w)}
-                          data-tv-autofocus={i === 0 ? '' : undefined}
-                          className="flex h-full min-h-32 w-full flex-col items-center justify-center gap-1 rounded-[1.8rem] p-3 shadow-lg ring-4 ring-white/80 transition hover:-translate-y-1 active:scale-95 disabled:opacity-60"
-                          style={{ background: `linear-gradient(170deg, ${w.sky[0]}, ${w.sky[1]} 60%, ${w.ground[0]} 61%)` }}
-                        >
-                          <span className="text-5xl drop-shadow" aria-hidden="true">
-                            {w.emoji}
-                          </span>
-                          <span className="rounded-full bg-white px-3 py-0.5 font-display text-base font-bold leading-tight">{tr(w.name, locale)}</span>
-                          <span className="rounded-full bg-white/90 px-2 text-xs font-bold">
-                            📖 {got} / {w.items.length}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-
-                <div className="flex flex-wrap items-center justify-center gap-3">
                   <button type="button" onClick={() => setAlbum(true)} className="min-h-14 rounded-full bg-white px-6 font-display text-lg font-bold shadow-lg">
                     📖 {tr(T.album, locale)}
                   </button>
@@ -771,13 +776,17 @@ export function ZouipPlayer() {
                     ))}
                   </div>
                 </div>
+                {players === 2 ? <p className="text-sm font-bold text-[#23386f]">{tr(T.twoHow, locale)}</p> : null}
               </>
             ) : (
               <p className="rounded-2xl bg-white/90 px-4 py-3 font-semibold">{tr(T.noWebgl, locale)}</p>
             )}
-            <Link href="/monde" className="grid min-h-12 place-items-center px-4 text-sm font-bold text-[#23386f] underline">
-              ← {tr(T.back, locale)}
-            </Link>
+            <div className={`flex max-w-2xl flex-col items-center ${styles.tall}`}>
+              <p className="text-sm font-semibold text-[#23386f] sm:text-lg">{tr(T.teaser, locale)}</p>
+              <Link href="/monde" className="grid min-h-12 place-items-center px-4 text-sm font-bold text-[#23386f] underline">
+                ← {tr(T.back, locale)}
+              </Link>
+            </div>
           </div>
         </div>
       ) : null}
@@ -787,7 +796,7 @@ export function ZouipPlayer() {
           <div className="mx-auto max-w-4xl p-4 pb-10">
             <div className="sticky top-0 z-10 -mx-4 flex items-center justify-between gap-3 bg-[#fff7e6] px-4 py-3">
               <h2 className="font-display text-2xl font-bold">
-                📖 {tr(T.album, locale)} · {save.album.length} / {ALBUM_TOTAL}
+                📖 {tr(T.album, locale)} · <bdi>{`${save.album.length} / ${ALBUM_TOTAL}`}</bdi>
               </h2>
               <button type="button" data-tv-autofocus="" onClick={() => setAlbum(false)} aria-label={tr(T.close, locale)} className="grid h-14 w-14 place-items-center rounded-full bg-white text-xl font-bold shadow">
                 ✕
