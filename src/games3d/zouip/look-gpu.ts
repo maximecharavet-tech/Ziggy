@@ -878,6 +878,30 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
   };
   let glowing = true;
 
+  /** A browser can accept everything and still show nothing. The middle of one image is read back: it cannot be all the same colour. */
+  const drawn = async (): Promise<boolean> => {
+    const { x: w, y: h } = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const target = new THREE.RenderTarget(w, h);
+    try {
+      renderer.setOutputRenderTarget(target);
+      pipeline?.render();
+      renderer.setOutputRenderTarget(null);
+      const px = (await renderer.readRenderTargetPixelsAsync(target, Math.max(0, (w - 64) >> 1), Math.max(0, (h - 64) >> 1), 64, 64)) as unknown as Uint8Array;
+      let [low, high] = [255, 0];
+      for (let k = 0; k < px.length; k++) {
+        if (k % 4 === 3) continue;
+        low = Math.min(low, px[k]);
+        high = Math.max(high, px[k]);
+      }
+      return high - low > 8;
+    } catch {
+      return true; // could not look: not a proof that it is empty
+    } finally {
+      renderer.setOutputRenderTarget(null);
+      target.dispose();
+    }
+  };
+
   const look: Look = {
     kind: 'webgpu',
     renderer: renderer as unknown as Look['renderer'],
@@ -927,6 +951,7 @@ export async function makeGpuLook(canvas: HTMLCanvasElement, world: ZouipWorld, 
         back();
       }
       if (refused.length) throw new Error(refused[0]);
+      if (!(await drawn())) throw new Error('empty picture');
     },
     render(scene, camera, dt) {
       for (const u of updates) u(dt);
